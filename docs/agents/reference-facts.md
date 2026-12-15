@@ -3585,6 +3585,26 @@ only assignment in the tree), and justerm's can change while a session lives. An
 2 → 2, `CSI 3 J` control 2 → 0). The real `clear` of ncurses 6.4 under `xterm-256color` writes
 `ESC[H ESC[2J ESC[3J` (`E3=\E[3J`).
 
+## Pushing an erased screen into history (#1113, verified 2026-12-15)
+
+`Term::set_erase_to_scrollback` scrolls the screen into history before `ED 2`, and before `ED 0` from
+the top-left cell, blanks it. Both pinned references that have the option trigger it on `ED 2`; only
+xterm also on `ED 0`. They differ on how many rows go: xterm.js stops at the last written row, while
+xterm's `trim` also keeps the blank row after it and its `true` scrolls the screen.
+
+| Fact | Reference | Site |
+|---|---|---|
+| The `cdXtraScroll` resource (default `False`) runs the extra scroll for `ED 2`, or `ED 0` with the cursor at or before the top and left margins, before the erase itself | xterm | `util.c:2137-2153` (`do_cd_xtra_scroll`), called from `CASE_ED` `charproc.c:3988`; default `main.h:202` |
+| Its `trim` setting copies a row into history when it or the row before it has data, so a run of blank rows collapses to one; `true` scrolls the screen with `xtermScroll(xw, screen->max_row)` | xterm | `util.c:2097-2127` (`do_extra_scroll`) |
+| `scrollOnEraseInDisplay` (default `false`) acts on `ED 2` only: it walks up from the bottom row past rows whose `getTrimmedLength()` is 0, then scrolls once per remaining row | xterm.js | `src/common/InputHandler.ts:1259-1272`; default `src/common/services/OptionsService.ts:36` |
+
+**PuTTY is not in `../.refs` and therefore has no row here**; it is the model the maintainer chose
+for how many lines go (rows down to the last non-empty one, trailing blanks out, blank rows between
+written ones kept). Its citations are in #1113's report, read at `github/putty` `7003b43`. xterm's
+`true` and `trim` counts were shown and declined. "Non-empty" is justerm's `Row::is_vacant`, not
+PuTTY's comparison with the current erase character: a row holding only a background colour counts as
+empty whatever that colour is.
+
 ## The kitty flag stack per screen, and legacy Alt on the C0 named keys (#941, verified 2026-09-18)
 
 Two encoder questions #941's lens and refuter raised while reading the frame's `modified_keys`

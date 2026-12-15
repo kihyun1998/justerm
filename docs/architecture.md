@@ -106,6 +106,11 @@ and why not baseline-diff (Mosh) or per-line seqno (wezterm): **ADR-0003**.
   `ED 3` is the only one a consumer can turn off (`set_erase_saved_lines`, on by default, survives RIS,
   #1096): off, it is parsed and changes nothing on either screen. `clear()` is the consumer's own verb
   and ignores the setting.
+- **An erase of the screen can push it into history instead (#1113).** With `set_erase_to_scrollback`
+  on (off by default, survives RIS), `ED 2`, and `ED 0` with the cursor at the top-left cell, first
+  scroll the primary screen's rows into history down to the last row holding anything an application
+  drew, as a line feed at the bottom moves them, then blank the screen; the cursor stays. PuTTY's
+  *Push erased text into scrollback*. `ED 0` elsewhere, `ED 1` and the alt screen erase in place.
 
 ## Cadence — ack-paced state-diff (the consumer protocol)
 

@@ -55,7 +55,7 @@ From reading the source and tests at HEAD 7bb31f7.
   Any exit from the alternate screen clears it, so after an entry or exit by `?47` / `?1047` a
   `?1049l` leaves the shape alone. `?1048` does not touch them.
 - **The alt screen has no scrollback.** `Term::linefeed_inner` pushes history only on a top-anchored
-  *primary* scroll; on the alt screen every scroll is a region scroll and the evicted row is gone.
+  *primary* scroll, and an erase pushed into history (#1113) only on the primary; on the alt screen every scroll is a region scroll and the evicted row is gone.
   The concatenated `[scrollback ++ grid]` space therefore holds the **primary's** history under the
   alt grid, and every absolute walk floors at `scrollback.len()` while `on_alt` —
   [the alt floor](../invariant/alt-screen-buffer-floor.md). `Term::set_display_offset` returns early

@@ -104,6 +104,7 @@ pub struct Term {
     /// Whether a resize may move history onto the screen — consumer policy (ADR-0017), so it
     /// survives RIS. On by default; set through `set_grow_from_history`.
     grow_from_history: bool,
+    erase_to_scrollback: bool,
     /// The window title the application last set (OSC 0/2), retained so a title pop has
     /// something to restore (#823). Application state, so it dies on RIS:
     /// `docs/map/invariant/ris-keeps-configuration-drops-coordinates.md`.
@@ -764,6 +765,7 @@ impl Term {
             selection_carries_line_end: false,
             erase_saved_lines: true,
             grow_from_history: true,
+            erase_to_scrollback: false,
             window_title: String::new(),
             icon_name: String::new(),
             window_title_stack: Vec::new(),
@@ -1160,6 +1162,31 @@ impl Term {
     /// Whether [`Term::set_grow_from_history`] is on.
     pub fn grow_from_history(&self) -> bool {
         self.grow_from_history
+    }
+
+    /// Choose whether erasing the whole screen from the top moves the screen's rows into the
+    /// scrollback instead of erasing them in place — policy injected into a core mechanism
+    /// ([ADR-0017](https://github.com/kihyun1998/justerm/blob/master/docs/adr/0017-core-consumer-boundary-mechanism-vs-policy.md)).
+    /// Off by default.
+    ///
+    /// When on, `ED 2` (`CSI 2 J`), and `ED 0` with the cursor at the top-left cell, push the
+    /// rows from the top of the primary screen down to the last one holding anything an
+    /// application drew, as PuTTY's *Push erased text into scrollback* does. Blank rows between
+    /// written ones are pushed; blank rows below the last written one are not. The rows leave as
+    /// a line feed at the bottom of the screen moves them, so the scrollback cap, a scrolled-up
+    /// view, the selection, markers and tracked points behave as for any scroll. The screen is
+    /// then blank as the erase leaves it, and the cursor does not move.
+    ///
+    /// `ED 0` elsewhere, `ED 1` and the alternate screen erase in place as before. `ED 3` is
+    /// separate: a `clear` that sends `ED 2` then `ED 3` pushes the screen and then drops the
+    /// history, unless [`Term::set_erase_saved_lines`] is off.
+    pub fn set_erase_to_scrollback(&mut self, on: bool) {
+        self.erase_to_scrollback = on;
+    }
+
+    /// Whether [`Term::set_erase_to_scrollback`] is on.
+    pub fn erase_to_scrollback(&self) -> bool {
+        self.erase_to_scrollback
     }
 
     /// Number of lines currently held in scrollback history.
@@ -1648,18 +1675,8 @@ impl Term {
             if self.scroll_top == 0 && !self.on_alt {
                 // A top-anchored primary scroll accrues scrollback; only a full-screen one takes the
                 // O(1) ring handshake, a sub-region copies and region-scrolls (ADR-0009).
-                let evicted = if self.scroll_bottom == self.grid.rows() - 1 {
-                    // Full-screen hot path: move the evicted top row out, install
-                    // a recycled blank as the new bottom (zero-alloc steady state).
-                    let blank = self
-                        .recycled_row
-                        .take()
-                        .unwrap_or_else(|| Row::from_cells(Vec::with_capacity(self.grid.cols())));
-                    let evicted = self.grid.scroll_up_recycle(blank);
-                    // The one row-shift not routed through `shift_region`, so it records its own scroll op;
-                    // it owes no seam clear — the top row enters scrollback and the bottom is the wrap's.
-                    self.record_scroll(self.scroll_top, self.scroll_bottom, 1);
-                    evicted
+                if self.scroll_bottom == self.grid.rows() - 1 {
+                    self.scroll_screen_into_history();
                 } else {
                     // Top-anchored sub-region: copy row 0, then region-scroll `[0..=scroll_bottom]`. The
                     // fixed rows below keep their grid position while scrollback grows, so their absolute
@@ -1678,33 +1695,7 @@ impl Term {
                         true,
                         serves_wrap,
                     );
-                    evicted
-                };
-                self.push_history(evicted);
-                // Follow-bottom = stay: if the user is scrolled up, bump the
-                // offset so the same lines stay in view instead of being yanked
-                // to the bottom.
-                if self.display_offset > 0 {
-                    self.display_offset = (self.display_offset + 1).min(self.scrollback.len());
-                }
-                // Cap: evict the oldest line past the limit. The view is anchored
-                // to history, so dropping the front shifts the offset down too
-                // (xterm.js trims ybase and ydisp together) — also keeps the
-                // offset within `[0, len]`. The evicted row is parked for reuse.
-                if self.scrollback.len() > self.scrollback_limit {
-                    self.recycled_row = self.scrollback.pop_front();
-                    self.lines_left_the_front(1);
-                    // The rows a wrapped line leaves behind are a line of their own (#967).
-                    if self.recycled_row.as_ref().is_some_and(Row::is_wrapped) {
-                        self.content_changed_at(0);
-                    }
-                    if self.display_offset > 0 {
-                        // Scrolled up: evicting the oldest line advanced the
-                        // viewport, so it must be repainted (the "frozen while
-                        // scrolled" rule does not apply when the view itself moved).
-                        self.display_offset -= 1;
-                        self.mark_fully_damaged();
-                    }
+                    self.enter_history(evicted);
                 }
             } else {
                 // Region (top margin > 0) or alt-screen scroll: the evicted line
@@ -1734,6 +1725,49 @@ impl Term {
             }
         } else if self.cursor.row + 1 < self.grid.rows() {
             self.cursor.row += 1;
+        }
+    }
+
+    fn scroll_screen_into_history(&mut self) {
+        // Full-screen hot path: move the evicted top row out, install
+        // a recycled blank as the new bottom (zero-alloc steady state).
+        let blank = self
+            .recycled_row
+            .take()
+            .unwrap_or_else(|| Row::from_cells(Vec::with_capacity(self.grid.cols())));
+        let evicted = self.grid.scroll_up_recycle(blank);
+        // The one row-shift not routed through `shift_region`, so it records its own scroll op;
+        // it owes no seam clear — the top row enters scrollback and the bottom is the wrap's.
+        self.record_scroll(0, self.grid.rows() - 1, 1);
+        self.enter_history(evicted);
+    }
+
+    fn enter_history(&mut self, evicted: Row) {
+        self.push_history(evicted);
+        // Follow-bottom = stay: if the user is scrolled up, bump the
+        // offset so the same lines stay in view instead of being yanked
+        // to the bottom.
+        if self.display_offset > 0 {
+            self.display_offset = (self.display_offset + 1).min(self.scrollback.len());
+        }
+        // Cap: evict the oldest line past the limit. The view is anchored
+        // to history, so dropping the front shifts the offset down too
+        // (xterm.js trims ybase and ydisp together) — also keeps the
+        // offset within `[0, len]`. The evicted row is parked for reuse.
+        if self.scrollback.len() > self.scrollback_limit {
+            self.recycled_row = self.scrollback.pop_front();
+            self.lines_left_the_front(1);
+            // The rows a wrapped line leaves behind are a line of their own (#967).
+            if self.recycled_row.as_ref().is_some_and(Row::is_wrapped) {
+                self.content_changed_at(0);
+            }
+            if self.display_offset > 0 {
+                // Scrolled up: evicting the oldest line advanced the
+                // viewport, so it must be repainted (the "frozen while
+                // scrolled" rule does not apply when the view itself moved).
+                self.display_offset -= 1;
+                self.mark_fully_damaged();
+            }
         }
     }
 
@@ -1905,7 +1939,7 @@ impl Term {
     /// RIS (ESC c) — full reset to the power-on state (#53): rebuild `Term` from the
     /// constructor at the current dimensions and scrollback cap, and signal a full repaint.
     /// Carried across: the consumer-bound `replies`/`events`, the embedder's
-    /// `word_separators`, `selection_carries_line_end`, `erase_saved_lines` and `grow_from_history`, and the tracked-point and marker id
+    /// `word_separators`, `selection_carries_line_end`, `erase_saved_lines`, `grow_from_history` and `erase_to_scrollback`, and the tracked-point and marker id
     /// counters and marker epoch. The title stacks and retained strings are dropped and the
     /// palette is not announced (#823, #835). Which survives and why: `docs/map/invariant/ris-keeps-configuration-drops-coordinates.md`.
     fn full_reset(&mut self) {
@@ -1924,6 +1958,7 @@ impl Term {
         let selection_carries_line_end = self.selection_carries_line_end;
         let erase_saved_lines = self.erase_saved_lines;
         let grow_from_history = self.grow_from_history;
+        let erase_to_scrollback = self.erase_to_scrollback;
         // Tracked points die, but their id counter rides across: they have no disposal event,
         // so a reissued id would answer a stale ask with another point (#691).
         let next_tracked_id = self.next_tracked_id;
@@ -1938,6 +1973,7 @@ impl Term {
         self.selection_carries_line_end = selection_carries_line_end;
         self.erase_saved_lines = erase_saved_lines;
         self.grow_from_history = grow_from_history;
+        self.erase_to_scrollback = erase_to_scrollback;
         self.next_tracked_id = next_tracked_id;
         self.next_marker_id = next_marker_id;
         self.marker_epoch = marker_epoch;
@@ -2834,13 +2870,18 @@ impl Term {
     fn erase_display(&mut self, mode: u16) {
         let (cols, rows) = (self.grid.cols(), self.grid.rows());
         let (cr, cc) = (self.cursor.row, self.cursor.col);
+        let at_home = (cr, cc) == (0, 0);
+        let whole_screen_from_top = mode == 2 || (mode == 0 && at_home);
+        if whole_screen_from_top && self.erase_to_scrollback && !self.on_alt {
+            self.push_written_rows_into_history();
+        }
         match mode {
             0 => {
                 // Erases this row's tail and every row below, so nothing can continue from here
                 // — and the rows below cannot continue either.
                 self.clear_cells(cr, cc, cols);
                 self.end_wrap(cr);
-                if (cr, cc) == (0, 0) {
+                if at_home {
                     self.end_history_wrap();
                 }
                 for row in (cr + 1)..rows {
@@ -2879,6 +2920,16 @@ impl Term {
             // xterm's addition: erase saved lines. The screen and the cursor are untouched.
             3 if self.erase_saved_lines => self.erase_history(),
             _ => {}
+        }
+    }
+
+    fn push_written_rows_into_history(&mut self) {
+        let rows = self.grid.rows();
+        let Some(last) = (0..rows).rev().find(|&r| !self.grid.row_ref(r).is_vacant()) else {
+            return;
+        };
+        for _ in 0..=last {
+            self.scroll_screen_into_history();
         }
     }
 

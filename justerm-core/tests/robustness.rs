@@ -88,6 +88,34 @@ proptest! {
         engine.feed(&stream);
         prop_assert_eq!(engine.frame().display_offset, 0);
     }
+
+    #[test]
+    fn with_erase_to_scrollback_the_history_holds_to_its_cap(
+        cols in 1usize..=80,
+        rows in 1usize..=40,
+        chunks in proptest::collection::vec(
+            prop_oneof![
+                proptest::collection::vec(any::<u8>(), 0..=64),
+                Just(b"\x1b[2J".to_vec()),
+                Just(b"\x1b[H\x1b[J".to_vec()),
+                Just(b"line\r\n".to_vec()),
+                Just(b"\x1b[?1049h".to_vec()),
+                Just(b"\x1b[?1049l".to_vec()),
+            ],
+            0..=64,
+        ),
+    ) {
+        const CAP: usize = 50;
+        let mut engine = Engine::with_scrollback(cols, rows, CAP);
+        engine.set_erase_to_scrollback(true);
+        for chunk in &chunks {
+            engine.feed(chunk);
+            let frame = engine.frame();
+            engine.reset_damage();
+            prop_assert!(engine.scrollback_len() <= CAP);
+            prop_assert!(frame.display_offset as usize <= engine.scrollback_len());
+        }
+    }
 }
 
 // ---- the verbs the lanes above never reach (#536) ---------------------------------------

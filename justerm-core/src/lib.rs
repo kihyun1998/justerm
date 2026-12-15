@@ -571,8 +571,9 @@ impl Engine {
     /// policy injected into a core mechanism
     /// ([ADR-0017](https://github.com/kihyun1998/justerm/blob/master/docs/adr/0017-core-consumer-boundary-mechanism-vs-policy.md)).
     /// On by default, as in xterm; survives RIS. Turning it off keeps the scrollback through a
-    /// program's `clear`, though the lines on the screen at that moment are still erased. The rule
-    /// is on [`Term::set_erase_saved_lines`].
+    /// program's `clear`, though the lines on the screen at that moment are still erased unless
+    /// [`set_erase_to_scrollback`](Self::set_erase_to_scrollback) is on. The rule is on
+    /// [`Term::set_erase_saved_lines`].
     pub fn set_erase_saved_lines(&mut self, on: bool) {
         self.term.set_erase_saved_lines(on);
     }
@@ -596,6 +597,22 @@ impl Engine {
     /// Whether [`set_grow_from_history`](Self::set_grow_from_history) is on.
     pub fn grow_from_history(&self) -> bool {
         self.term.grow_from_history()
+    }
+
+    /// Choose whether erasing the whole screen from the top — `ED 2` (`CSI 2 J`), or `ED 0` with
+    /// the cursor at the top-left cell — moves the screen's lines into the scrollback instead of
+    /// erasing them in place: consumer policy injected into a core mechanism
+    /// ([ADR-0017](https://github.com/kihyun1998/justerm/blob/master/docs/adr/0017-core-consumer-boundary-mechanism-vs-policy.md)).
+    /// Off by default; survives RIS. Turning it on is PuTTY's *Push erased text into scrollback*,
+    /// so a program's `clear` or a `Ctrl+L` leaves what was on screen in the scrollback. The
+    /// primary screen only. The rule is on [`Term::set_erase_to_scrollback`].
+    pub fn set_erase_to_scrollback(&mut self, on: bool) {
+        self.term.set_erase_to_scrollback(on);
+    }
+
+    /// Whether [`set_erase_to_scrollback`](Self::set_erase_to_scrollback) is on.
+    pub fn erase_to_scrollback(&self) -> bool {
+        self.term.erase_to_scrollback()
     }
 
     /// Choose whether new output returns a scrolled-up view to the live screen — consumer policy

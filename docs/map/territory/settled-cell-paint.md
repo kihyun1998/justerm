@@ -51,7 +51,7 @@ measurements from #967.
     screen and IL/DL/RI at the top of the primary.
   - the scrollback-back unwrap in `shift_region` — the only scrollback mutation with no damage, and it
     splits a logical line.
-  - the scrollback cap evicting the first row of a wrapped line (`linefeed_inner`) — the rows left
+  - the scrollback cap evicting the first row of a wrapped line (`enter_history`) — the rows left
     behind are a new line with other text.
   - `lines_left_the_front` shifts both floors down (`watches_evict_oldest`), and a reflow carries the
     primary floor through `reflow_pane` as extra points (`ChangeWatch::points` / `reflowed`), the same
@@ -88,7 +88,7 @@ measurements from #967.
 
 - `justerm-core/src/paint.rs` — `LineRef`, `ChangedLine`, `PaintSpan`
 - `justerm-core/src/term/paint.rs` — `Term::changed_logical_lines`, `Term::paint_logical_line`, `content_changed_at`, `watches_evict_oldest`, `watch_mut`, `damage_painted`, `row_for_paint`, `ChangeWatch::points`, `ChangeWatch::reflowed`
-- `justerm-core/src/term.rs` — `ChangeWatch`, and the hooks in `Term::damage_span`, `Term::mark_fully_damaged`, `Term::shift_region`, `Term::linefeed_inner`, `Term::lines_left_the_front`, `Term::resize` (via `reflow_pane`)
+- `justerm-core/src/term.rs` — `ChangeWatch`, and the hooks in `Term::damage_span`, `Term::mark_fully_damaged`, `Term::shift_region`, `Term::enter_history`, `Term::lines_left_the_front`, `Term::resize` (via `reflow_pane`)
 - `justerm-core/src/term/walk.rs` — `walk_logical_line`, shared with `viewport_logical_lines`
 - `justerm-core/src/cell.rs` — `Cell::set_fg`, `Cell::set_bg`
 - `justerm-core/src/lib.rs` — `Engine::changed_logical_lines`, `Engine::paint_logical_line`

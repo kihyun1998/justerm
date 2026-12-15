@@ -79,10 +79,12 @@ From the source, `docs/architecture.md` §Cell / §Viewport / §Hidden VT state,
 
 **Accrual — when a line enters history.**
 - Only when the scroll is at `scroll_bottom` with `scroll_top == 0` **and** the alt screen is
-  inactive (`Term::linefeed_inner`). A top-anchored sub-region `[0..k]` still accrues (copying row 0,
+  inactive (`Term::linefeed_inner`, the cap and the view bump in `Term::enter_history`). A top-anchored sub-region `[0..k]` still accrues (copying row 0,
   `Grid::row_owned`, and shifting the anchors of the fixed rows below it by +1); a region with
   `scroll_top > 0`, the alt screen and reverse index never do. Accrual (`scroll_top == 0`) and the
   recycle handshake (`scroll_bottom == rows-1`) are distinct predicates.
+- **An erase can accrue too (#1113)**: with `Term::set_erase_to_scrollback` on, through
+  `Term::scroll_screen_into_history`; see the `ED 2` paragraph below.
 - **The explicit line-editing verbs never accrue.** `Term::scroll_region_lines` (SU/SD/IL/DL) drops a
   full-screen SU's top line rather than pushing it to history. `docs/architecture.md` §Hidden VT state
   records this as matching xterm.js (which carries a `FIXME` to accrue) and trailing xterm and
@@ -108,9 +110,25 @@ cannot get this any other way without a parser of its own, since `ESC[3J` can sp
 The gate is on the `3` arm of `Term::erase_display`, **not in `Term::erase_history`**, because
 `Term::clear` calls that step directly and a terminal's Clear command is the consumer's own verb. Off,
 nothing left the front, so nothing is repaired: no holder moves, the view stays scrolled and the frame
-`Engine::feed` still owes carries no cells. Off does not make `clear` lossless: `ED 2` blanks the screen without pushing it into history,
-so only lines already in history stay (bytes of a real `clear`, `tests/ed3.rs —
+`Engine::feed` still owes carries no cells. Off does not make `clear` lossless: `ED 2` blanks the screen without pushing it into history unless
+`set_erase_to_scrollback` is on (next paragraph), so only lines already in history stay (bytes of a real `clear`, `tests/ed3.rs —
 ignored_a_clear_empties_only_the_screen`).
+
+**`ED 2` can push the screen into history first (#1113).** `Term::set_erase_to_scrollback` is PuTTY's
+*Push erased text into scrollback*, off by default and surviving RIS. On, `ED 2` — and `ED 0` with the
+cursor at the top-left cell, the other erase PuTTY counts as whole lines from the top — first scrolls
+the primary screen's rows into history one at a time through `Term::scroll_screen_into_history`, the
+full-screen line feed's own path (`Term::push_written_rows_into_history`; the scroll margins play no
+part), down to the last row holding anything an application drew:
+blank rows between written ones go, blank rows below the last one stay out, and a screen whose rows
+hold only an erased background pushes nothing (`Row::is_vacant`; PuTTY instead compares each cell with
+the current erase character, so a row erased to another background counts as written there). The
+rows leave through the line feed's path, so a held line moves into history with its row instead of
+being erased (a marker is not disposed, the selection keeps its text), a scrolled-up view stays on its
+lines and the cap evicts as usual. The wraps among the pushed rows stay; the arm's
+`Term::end_history_wrap` ends the last one's, since nothing on the blank screen continues it. `ED 0`
+elsewhere, `ED 1` and the alt screen erase in place. A `clear` that sends `ED 2` then `ED 3` pushes
+and then drops, unless `ED 3` is off too. Pinned by `tests/erase_to_scrollback.rs`.
 
 **Bounds on outside input.** The byte stream decides how many rows exist, and that count is bounded
 by `scrollback_limit + rows`; row width by `MAX_COLUMNS`; a cluster's tail by `MAX_CLUSTER_TAIL`.
@@ -129,12 +147,15 @@ the consumer's choice.
   `Row::move_maps`; `ExtAttrs`, `LinkUri`
 - `justerm-core/src/term.rs` — `Term::with_scrollback`, `Term::linefeed_inner` (accrual and the cap),
   `Term::push_history`, `Term::lines_left_the_front`, `Term::erase_history`, `Term::clear`,
-  `Term::erase_display`, `Term::set_erase_saved_lines`, `Term::scroll_region_lines`,
+  `Term::erase_display`, `Term::set_erase_saved_lines`, `Term::set_erase_to_scrollback`,
+  `Term::scroll_screen_into_history`, `Term::enter_history`, `Term::push_written_rows_into_history`,
+  `Term::scroll_region_lines`,
   `Term::scrollback_len`, `DEFAULT_SCROLLBACK`
 - `justerm-core/src/lib.rs` — `Engine::with_scrollback`, `Engine::scrollback_len`, `Engine::clear`,
-  `Engine::set_erase_saved_lines`
+  `Engine::set_erase_saved_lines`, `Engine::set_erase_to_scrollback`
 - `justerm-core/src/term/walk.rs` — the readers that treat the two stores as one buffer
-- Tests: `justerm-core/tests/size_bounds.rs`, `justerm-core/tests/ed3.rs`, `justerm-core/tests/clear.rs`
+- Tests: `justerm-core/tests/size_bounds.rs`, `justerm-core/tests/ed3.rs`, `justerm-core/tests/clear.rs`,
+  `justerm-core/tests/erase_to_scrollback.rs`
 
 ## Reference behaviour
 
@@ -158,7 +179,8 @@ the consumer's choice.
   constraint: `Cell::default` packs `' '`, so a written space is indistinguishable from a blank.
 - [RIS keeps configuration and drops coordinates](../invariant/ris-keeps-configuration-drops-coordinates.md)
   — `scrollback_limit` survives `ESC c` by riding `Term::with_scrollback`'s argument in `full_reset`,
-  not the copy-back list, so auditing that list undercounts; `erase_saved_lines` is on the list.
+  not the copy-back list, so auditing that list undercounts; `erase_saved_lines` and
+  `erase_to_scrollback` are on the list.
 - [row-keyed side maps](../invariant/row-keyed-side-maps.md) — the storage site: `Row`'s three maps and
   the presence bits in `Cell`.
 

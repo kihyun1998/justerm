@@ -157,6 +157,12 @@ below comes from the source and its doc-comments (read at 7bb31f7) and from the 
   cursor's own row: both references route it through their partial-erase helper, so an erase can blank
   a row to full width and leave every mark on it — followed rather than widened, because the only
   argument for widening is symmetry (sizes under Known holes).
+- **An erase pushed into history is a move, not a retirement (#1113).** With
+  `Term::set_erase_to_scrollback` on, `ED 2` and `ED 0` from home first scroll the written rows into
+  history through the line feed's path, which keeps absolute lines, so the marks on those rows go
+  with them; only the rows still on screen afterwards are retired. Measured: after `A ls B C D A B`,
+  bash's Ctrl+L (`ESC[H ESC[2J` + PS1 + `B`) and a second command, `command_lines` reports both
+  commands with the setting on and only the second with it off.
 - **`Engine::clear` keeps the marks on what it keeps (#936)**, where xterm.js's `clear()` disposes
   every marker: what it keeps is the prompt being typed on. It keeps the cursor's whole **logical**
   line, because a wrapped command puts `B` above the cursor row (`a_wrapped_command_line_is_kept_whole`).

@@ -36,7 +36,8 @@ From the ADRs above, `docs/architecture.md`, and the source; the web half is hel
   `scrollback.len() - display_offset` (`Term::viewport_line`, `Term::viewport_to_abs`,
   `Term::viewport_link_at`). `viewport_to_abs` clamps both axes because a pointer past the grid is
   ordinary input (#660, #671, ADR-0026 D1).
-- **Follow-bottom is "stay"** (`Term::linefeed_inner`): an accrual while scrolled up bumps the offset
+- **Follow-bottom is "stay"** (`Term::enter_history`, behind `Term::linefeed_inner` and an erase pushed
+  into history, #1113): an accrual while scrolled up bumps the offset
   so the same lines stay in view; a cap eviction while scrolled up lowers it and forces a full repaint
   ([grid & scrollback](grid-and-scrollback.md)).
 - **A consumer can make output return the view instead** (#1112): with `Engine::set_scroll_on_output`
@@ -136,7 +137,7 @@ producer step; finite sensitivities are not validated (Known holes).
 - `justerm-core/src/term/viewport.rs` — `Term::viewport_line`, `Term::scroll_up`, `Term::scroll_down`,
   `Term::scroll_to_bottom`, `Term::set_display_offset`, `Term::viewport_to_abs`,
   `Term::screen_link_at`, `Term::screen_underline_color_at`, `Term::viewport_link_at`
-- `justerm-core/src/term.rs` — `Term::linefeed_inner` (follow-bottom), `Term::scrollback_len`
+- `justerm-core/src/term.rs` — `Term::linefeed_inner`, `Term::enter_history` (follow-bottom), `Term::scrollback_len`
 - `justerm-core/src/lib.rs` — `Engine::scroll_up`, `Engine::scroll_down`, `Engine::scroll_to_bottom`,
   `Engine::scrollback_len`, `Engine::feed` (the return on output), `Engine::set_scroll_on_output`
 - Tests: `justerm-core/tests/scroll_on_output.rs`, `justerm-core/tests/session.rs`
