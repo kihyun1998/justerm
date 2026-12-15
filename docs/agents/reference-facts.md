@@ -3390,8 +3390,15 @@ there is no default action and no hidden textarea to compare.
 | **PenTerm, living on that order, guards the IME in one of its four gates only** — `shiftEnterGate` checks `isComposing || keyCode === 229`; its keybinding router claims a chord whatever the composition state — and calls `preventDefault` itself, noting xterm returns ahead of its own cancel | PenTerm (consumer) | `src/blocks/terminal/lib/buildTerminalKeyHandler.ts:177` (the guard), `:156-162` (the router) @ penterm `cfdf92976` |
 
 **Measured, not read** (Chromium headless shell 1228, Playwright trusted key input, a bare
-`<textarea>`): `Control+V` and `Control+Shift+V` each fire `paste` when the `keydown` is not cancelled,
-and neither fires it when the `keydown` is. WebKit — which is what a Tauri consumer runs on macOS — is
+`<textarea>`; the OS was not recorded): `Control+V` and `Control+Shift+V` each fire `paste` when the
+`keydown` is not cancelled, and neither fires it when the `keydown` is. **Not on macOS** (measured
+2026-12-15, headless shell 1228 / Chromium 149.0.7827.55, the demo, a claim that does not cancel):
+neither Ctrl chord fires `paste`, and `Meta+V` fires it once. Blink binds both Ctrl chords only off
+macOS — `{'V', kCtrlKey, "Paste"}` and `{'V', kCtrlKey | kShiftKey, "PasteAndMatchStyle"}` sit inside
+`#if !BUILDFLAG(IS_MAC)` (`third_party/blink/renderer/core/editing/editing_behavior.cc:171-176` @
+chromium `398b4f062db5`) — and Playwright 1.61.1 on macOS sends `Meta+KeyV` as the `paste:` editing
+command (its `macEditingCommands` table). So the #901 e2e presses `Meta+V` on macOS and
+`Control+Shift+V` elsewhere. WebKit — which is what a Tauri consumer runs on macOS — is
 **unmeasured**.
 
 **Where justerm diverges, and the measurement that decided it.** justerm asks the consumer *after*

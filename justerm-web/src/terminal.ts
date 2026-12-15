@@ -189,7 +189,7 @@ export class Terminal {
   /** Wheel → line delta (stateful: carries trackpad sub-line remainders). Shared
    * by the app-report and local-scroll paths. */
   private readonly scroller: WheelScroller;
-  private snapOnInput: boolean;
+  private scrollOnUserInput: boolean;
   /** Latest frame state the wheel router reads (a frame may omit any of them). */
   private mask = 0;
   private displayOffset = 0;
@@ -258,7 +258,7 @@ export class Terminal {
     private readonly options?: TerminalOptions,
   ) {
     this.scroller = new WheelScroller(options?.scroll);
-    this.snapOnInput = options?.scrollOnUserInput ?? true;
+    this.scrollOnUserInput = options?.scrollOnUserInput ?? true;
   }
 
   /** Change the wheel sensitivities ({@link TerminalOptions.scroll}) from the next wheel event
@@ -273,7 +273,7 @@ export class Terminal {
    * the widget. Callable before {@link Terminal.mount}; after {@link Terminal.dispose} it has
    * nothing left to affect. */
   setScrollOnUserInput(enabled: boolean): void {
-    this.snapOnInput = enabled;
+    this.scrollOnUserInput = enabled;
   }
 
   /**
@@ -384,8 +384,10 @@ export class Terminal {
     if (!this.applyingFrame) this.renderer.render();
   }
 
-  /** Wraps the consumer's sink so input that counts returns the view to the bottom. */
-  private scrollOnUserInput(inner: InputSink, o: TerminalOptions): InputSink {
+  /** Wraps the consumer's sink so each intent takes its local effect ({@link onUserInput}) before
+   * it is sent: input that counts drops the selection and, while
+   * {@link TerminalOptions.scrollOnUserInput} is on, returns the view to the bottom. */
+  private userInputSink(inner: InputSink, o: TerminalOptions): InputSink {
     return {
       send: (intent) => {
         this.onUserInput(intent, o);
@@ -399,7 +401,7 @@ export class Terminal {
     if (!isUserInput(signal)) return;
     // Unconditional — see {@link isUserInput}. `clear` is optional on the port.
     o.selection?.clear?.();
-    if (!o.onScroll || !scrollsToBottomOnInput(signal, this.displayOffset, this.snapOnInput)) return;
+    if (!o.onScroll || !scrollsToBottomOnInput(signal, this.displayOffset, this.scrollOnUserInput)) return;
     // Optimistic, ahead of the echo, as the wheel's scroll case is.
     this.displayOffset = 0;
     o.onScroll(0);
@@ -443,7 +445,7 @@ export class Terminal {
     if (!element || !input || !getGeometry) return;
     // The snap wraps the consumer's sink; `onWheel`'s reports go straight to `o.input`, past it
     // (docs/map/territory/viewport.md).
-    const sink = rendererNotifyingSink(this.scrollOnUserInput(input, o), this.renderer);
+    const sink = rendererNotifyingSink(this.userInputSink(input, o), this.renderer);
     const ta = makeHiddenTextarea();
     element.appendChild(ta);
     this.textarea = ta;

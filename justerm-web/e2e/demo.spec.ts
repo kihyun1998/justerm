@@ -420,6 +420,19 @@ const wheelNotch = (page: Page, deltaY: number) =>
     );
   }, deltaY);
 
+const scrolledUp = async (page: Page): Promise<number[]> => {
+  const scrolls: number[] = [];
+  page.on("console", (m) => {
+    const n = m.text().match(/\[scroll\] → displayOffset (\d+)/);
+    if (n) scrolls.push(Number(n[1]));
+  });
+  await page.evaluate(() => window.__seedRows!(150));
+  await page.locator("#term").click({ position: { x: 50, y: 50 } });
+  await wheelNotch(page, -6);
+  await expect.poll(() => scrolls.at(-1) ?? 0).toBeGreaterThan(0);
+  return scrolls;
+};
+
 test.describe("S16 input + wheel + focus wiring (#133)", () => {
   // The scrollbar thumb's `top` (%) is the scroll DOM-state; the track is a body-level
   // absolute div with a right edge and a thumb child.
@@ -458,17 +471,7 @@ test.describe("S16 input + wheel + focus wiring (#133)", () => {
   // real browser can show is that a keydown on the hidden textarea reaches it at all — the
   // node suite has no DOM and so cannot run `attach`, where the sink is wrapped.
   test("typing while scrolled up returns the view to the bottom (#913)", async ({ page }) => {
-    const scrolls: number[] = [];
-    page.on("console", (m) => {
-      const n = m.text().match(/\[scroll\] → displayOffset (\d+)/);
-      if (n) scrolls.push(Number(n[1]));
-    });
-    await page.evaluate(() => window.__seedRows!(150));
-    await page.locator("#term").click({ position: { x: 50, y: 50 } });
-    // The precondition is ASSERTED, not assumed: at displayOffset 0 the snap is a no-op by
-    // design, so a test that never actually scrolled up would pass without exercising it.
-    await wheelNotch(page, -6);
-    await expect.poll(() => scrolls.at(-1) ?? 0).toBeGreaterThan(0);
+    const scrolls = await scrolledUp(page);
     scrolls.length = 0;
     await page.keyboard.press("a");
     await expect.poll(() => scrolls).toContain(0);
@@ -482,17 +485,9 @@ test.describe("S16 input + wheel + focus wiring (#133)", () => {
   test("a burst of keystrokes requests the bottom once, not once per key (#913)", async ({
     page,
   }) => {
-    const scrolls: number[] = [];
-    page.on("console", (m) => {
-      const n = m.text().match(/\[scroll\] → displayOffset (\d+)/);
-      if (n) scrolls.push(Number(n[1]));
-    });
-    await page.evaluate(() => window.__seedRows!(150));
-    await page.locator("#term").click({ position: { x: 50, y: 50 } });
     // Scroll up while the echo is still synchronous, so the precondition settles everywhere
     // before the window is opened; otherwise a late echo re-raises the offset mid-burst.
-    await wheelNotch(page, -6);
-    await expect.poll(() => scrolls.at(-1) ?? 0).toBeGreaterThan(0);
+    const scrolls = await scrolledUp(page);
     await page.evaluate(() => {
       window.__deferScrollEcho = 400;
     });
@@ -508,15 +503,7 @@ test.describe("S16 input + wheel + focus wiring (#133)", () => {
   // move a view the user deliberately scrolled up. Without this, a snap wired to fire on
   // every keydown passes the test above.
   test("a bare modifier does not move a scrolled-up view (#913)", async ({ page }) => {
-    const scrolls: number[] = [];
-    page.on("console", (m) => {
-      const n = m.text().match(/\[scroll\] → displayOffset (\d+)/);
-      if (n) scrolls.push(Number(n[1]));
-    });
-    await page.evaluate(() => window.__seedRows!(150));
-    await page.locator("#term").click({ position: { x: 50, y: 50 } });
-    await wheelNotch(page, -6);
-    await expect.poll(() => scrolls.at(-1) ?? 0).toBeGreaterThan(0);
+    const scrolls = await scrolledUp(page);
     scrolls.length = 0;
     await page.keyboard.press("Shift");
     await page.waitForTimeout(250);
@@ -530,17 +517,11 @@ test.describe("S16 input + wheel + focus wiring (#133)", () => {
   test("setScrollOnUserInput turns the input snap off and on for a mounted widget (#1114)", async ({
     page,
   }) => {
-    const scrolls: number[] = [];
     const keys: string[] = [];
     page.on("console", (m) => {
-      const n = m.text().match(/\[scroll\] → displayOffset (\d+)/);
-      if (n) scrolls.push(Number(n[1]));
       if (m.text().startsWith("[input] key")) keys.push(m.text());
     });
-    await page.evaluate(() => window.__seedRows!(150));
-    await page.locator("#term").click({ position: { x: 50, y: 50 } });
-    await wheelNotch(page, -6);
-    await expect.poll(() => scrolls.at(-1) ?? 0).toBeGreaterThan(0);
+    const scrolls = await scrolledUp(page);
     scrolls.length = 0;
 
     await page.evaluate(() => window.__setScrollOnUserInput!(false));
@@ -713,20 +694,14 @@ test.describe("scrollOnUserInput: false given at create (#1114)", () => {
   test.use({ bootUrl: "/?scrollOnUserInput=0" });
 
   test("typing while scrolled up keeps the view and still drops the selection", async ({ page }) => {
-    const scrolls: number[] = [];
     const keys: string[] = [];
     const sel: string[] = [];
     page.on("console", (m) => {
       const t = m.text();
-      const n = t.match(/\[scroll\] → displayOffset (\d+)/);
-      if (n) scrolls.push(Number(n[1]));
       if (t.startsWith("[input] key")) keys.push(t);
       if (t.startsWith("[sel]")) sel.push(t);
     });
-    await page.evaluate(() => window.__seedRows!(150));
-    await page.locator("#term").click({ position: { x: 50, y: 50 } });
-    await wheelNotch(page, -6);
-    await expect.poll(() => scrolls.at(-1) ?? 0).toBeGreaterThan(0);
+    const scrolls = await scrolledUp(page);
 
     const box = (await page.locator("#term").boundingBox())!;
     await page.mouse.move(box.x + 30, box.y + 30);
@@ -894,15 +869,22 @@ test.describe("a consumer claims a key before Terminal encodes it (#901)", () =>
   }) => {
     const intents = recordInput(page);
     await page.locator("#term").click({ position: { x: 50, y: 50 } });
+    // Chromium binds Ctrl+Shift+V to paste everywhere but macOS, where the paste chord is Cmd+V:
+    // https://github.com/chromium/chromium/blob/398b4f062db5a42339ff2adbf163c16f3e394a9a/third_party/blink/renderer/core/editing/editing_behavior.cc#L171-L176
+    const mac = process.platform === "darwin";
     const pressClaimed = async (cancelDefault: boolean) => {
-      await page.evaluate((cancel) => {
-        window.__keyClaim = (e) => {
-          if (!(e.ctrlKey && e.shiftKey && e.key.toLowerCase() === "v")) return true;
-          if (cancel) e.preventDefault();
-          return false;
-        };
-      }, cancelDefault);
-      await page.keyboard.press("Control+Shift+V");
+      await page.evaluate(
+        ({ cancel, mac }) => {
+          window.__keyClaim = (e) => {
+            const chord = mac ? e.metaKey : e.ctrlKey && e.shiftKey;
+            if (!(chord && e.key.toLowerCase() === "v")) return true;
+            if (cancel) e.preventDefault();
+            return false;
+          };
+        },
+        { cancel: cancelDefault, mac },
+      );
+      await page.keyboard.press(mac ? "Meta+V" : "Control+Shift+V");
       await page.keyboard.press("a"); // a marker intent: everything the chord caused lands before it
     };
 
