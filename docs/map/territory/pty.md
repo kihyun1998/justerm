@@ -207,6 +207,38 @@ that took them.
   because `ClosePseudoConsole` may write a last frame to the output pipe, and Microsoft documents that
   it can then wait indefinitely if nobody drains the pipe — on the pump thread, with the master lock
   held.
+- **Where conhost sends its mode settings ahead of the start-up query, a sink that pauses on its first
+  call pauses on conhost, not on the child** (#1116). That is the order on GitHub's `windows-latest`
+  (Windows NT 10.0.26100): in all 138 runs of a probe there, the sink's first call began with
+  conhost's own `ESC[?9001h ESC[?1004h`. In 126 of them that was the whole read, so the start-up
+  `ESC[6n` stayed unread behind the pause. The reader answers that query only once it reads it, so by
+  the code and #1060's measurement the child does not start until `Pty::resume`. Windows 11 26200
+  sends the query first (the start-up bullet below); there the reader answers it before the first
+  sink call, so the child starts before the pause.
+- **When every core is busy, a ConPTY child's output slows by the write, not by the byte** (#1116).
+  These are the times from `Pty::resume` to the last line, on `windows-latest` (4 cores), with N
+  processes that only spin. The child printed 3001 lines and flushed after each:
+  - 0.34 to 0.36 s with none (20 runs), and 0.18 to 0.26 s with 3 (10 runs);
+  - with 4: 133 to 183 s, paused or never paused (6 runs), and 14 more runs still short of the end
+    when stopped at 120 s; with 16 and with 64, 14 runs each, all short of the end at 120 s;
+  - 149 to 152 s with 4 through `portable-pty` and one read loop, with none of this crate's code (3 runs);
+  - with the same 21 KB in one write: 0.011 to 0.023 s with none, 0.11 to 0.20 s with 4, and 1.3 to
+    2.6 s with 16 (20 runs each).
+
+  Those are the 138 probe runs above: the 96 that reached the end had every line, and the 42 stopped
+  at 120 s were still receiving, with gaps of at most 4.2 s. So the output was slow, not stalled. A
+  real-process test that holds a child's output to a time limit therefore counts the child's writes,
+  not its bytes. The counts come from the job logs of the repository's Actions runs 49470278908 and
+  49474757132 (a throwaway branch, since deleted).
+  `a_paused_raw_sink_gets_nothing_until_resumed` failed this way on a busy Windows workstation; the
+  workstation itself was not measured. Its child now writes its 3000 lines at once, and writes its end
+  mark only after a line the test sends once the sink has paused, so the pause holds the end back on
+  every OS without relying on timing. In run 49476642727 on `windows-latest`, the old form failed 3 of
+  3 with 4 spinning. The new form passed 20 of 20 with none (0.84 to 0.86 s for the whole test), 20 of
+  20 with 4 (1.0 to 1.2 s) and 10 of 10 with 16 (3.6 to 3.7 s). It also passed on Ubuntu (30 runs) and
+  macOS (10 runs). On that build the `\r` reaches conhost before the start-up answer does, and the
+  child still started in all 50 of those Windows runs; on a build that sends the query first, the
+  answer goes out before the first sink call, so before the `\r`.
 - **On Windows the pty answers ConPTY's start-up `ESC[6n`** (#1060, P1). The asker is conhost, not the
   child, and the child does not run until it is answered. Left to the consumer, the answer has to
   cross the consumer's UI: PenTerm's xterm.js answers through the same input path as typing, which a
@@ -362,9 +394,10 @@ crate is where it is discharged.
   reader is released by closing the pseudo-console.
 - **A spawn error keeps its `ErrorKind` only where `portable-pty` passed an `io::Error` through.** On
   Windows it formats a failed `CreateProcessW` into a string, so a missing program is `Other`.
-- **A start-up query split across reads, and mode settings ahead of it, are proven by unit test only.**
-  conhost writes the query in one piece, and the measured build (Windows 11 26200) sends it first, so
-  no real-process test reaches either. An older conhost is the unmeasured case.
+- **A start-up query split across reads is proven by unit test only.** conhost writes the query in
+  one piece, so no real-process test reaches it. Mode settings ahead of the query are reached for
+  real on `windows-latest` (10.0.26100), which sent them first in all 138 runs of #1116's probe, so
+  every Windows Raw real-process test in CI takes that path; Windows 11 26200 sends the query first.
 - **conhost's `main` also sends DA1 (`ESC[c`) at start, after the cursor query** (microsoft/terminal
   `src/host/VtIo.cpp`), and does not wait for its answer. In Raw mode it reaches the sink, and the
   consumer's terminal answers it into the child's input. No shipped build measured here sends it

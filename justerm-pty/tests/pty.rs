@@ -82,6 +82,13 @@ fn helper(mode: &str) {
             say("END-OF-FLOOD\n");
             std::thread::sleep(Duration::from_secs(60));
         }
+        "lines-then-end-on-line" => {
+            let lines: String = (0..3000).map(|i| format!("L{i:04}\n")).collect();
+            say(&lines);
+            read_line();
+            say("END-OF-FLOOD\n");
+            std::thread::sleep(Duration::from_secs(60));
+        }
         // Some lines and an end mark, then exit at once.
         "lines-then-exit" => {
             for i in 0..50 {
@@ -1560,12 +1567,13 @@ fn raw_mode_leaves_a_query_to_the_consumer() {
 fn a_paused_raw_sink_gets_nothing_until_resumed() {
     let sink = RawRecorder::default();
     sink.pause.store(true, Ordering::SeqCst);
-    let (pty, rx, _exited) = spawn_raw("flood-then-sleep", Options::default(), sink.clone());
+    let (pty, rx, _exited) = spawn_raw("lines-then-end-on-line", Options::default(), sink.clone());
     assert!(eventually(Duration::from_secs(10), || sink
         .calls
         .load(Ordering::SeqCst)
         >= 1));
     let calls = sink.calls.load(Ordering::SeqCst);
+    pty.write(b"\r").unwrap();
     std::thread::sleep(Duration::from_millis(800));
     assert_eq!(
         sink.calls.load(Ordering::SeqCst),
@@ -1574,12 +1582,23 @@ fn a_paused_raw_sink_gets_nothing_until_resumed() {
     );
     assert!(!sink.text().contains("END-OF-FLOOD"));
     sink.pause.store(false, Ordering::SeqCst);
+    let resumed = Instant::now();
     pty.resume();
+    let arrived = eventually(Duration::from_secs(10), || {
+        sink.text().contains("END-OF-FLOOD")
+    });
+    let text = sink.text();
+    let tail: String = text
+        .chars()
+        .skip(text.chars().count().saturating_sub(300))
+        .collect();
     assert!(
-        eventually(Duration::from_secs(10), || sink
-            .text()
-            .contains("END-OF-FLOOD")),
-        "resume brings the rest"
+        arrived,
+        "resume brings the rest: after {:?}, {} calls and {} bytes, ending {:?}",
+        resumed.elapsed(),
+        sink.calls.load(Ordering::SeqCst),
+        text.len(),
+        tail
     );
     pty.terminate();
     rx.recv_timeout(Duration::from_secs(20))
