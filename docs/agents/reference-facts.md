@@ -3798,9 +3798,27 @@ Corpus: alacritty, ghostty and xterm.js. xterm has no reflow and was not read fo
 | Erasing a row resets its `isWrapped`, the flag on the continuation row, so erasing row 0 ends the wrap from history | xterm.js `699f553` | `common/InputHandler.ts:1196-1201` |
 
 justerm's blank-rows rule is narrower than xterm.js's and ghostty's: a cursor with content below it
-still takes a grow from history, by the maintainer's call on #1100. ghostty's `ED 2` wrap handling was
+still takes a grow from history, by the maintainer's call on #1100, except history from before an
+erase of the whole screen (#1115, below). ghostty's `ED 2` wrap handling was
 not read. justerm's setting, unlike xterm.js's `windowsPty`, also covers a widening, on justerm's own
 ConPTY measurement (`docs/map/territory/reflow.md`).
+
+## An erase from the top and a later grow (#1115, verified 2026-12-15)
+
+xterm.js at `699f553`.
+
+| Fact | Reference | Site |
+|---|---|---|
+| `ED 2` clears the rows, or with `scrollOnEraseInDisplay` scrolls them into the scrollback, and sets nothing a later grow reads | xterm.js | `src/common/InputHandler.ts:1259-1281` |
+| A row grow takes from history while no line is below the cursor's, erase or not | xterm.js | `src/common/buffer/Buffer.ts:204-217` |
+
+**PuTTY is not in `../.refs` and therefore has no row here**; it is the model the maintainer chose
+on #1115: after an erase of lines from the top of the primary screen, a grow brings back none of the
+history from before it, with *Push erased text into scrollback* on or off. Its citations are in
+#1115's issue body, read at `github/putty` `7003b43`. justerm keeps the boundary
+(`Term::held_history`) rather than PuTTY's count of the lines a grow may take, and the two differ at
+a full scrollback: PuTTY stops counting the lines scrolled in once its scrollback is full, while
+justerm lets every row pushed after the erase come back, as the decision on #1115 says.
 
 ## What a ConPTY sends across a resize (#1104, verified 2026-11-09)
 

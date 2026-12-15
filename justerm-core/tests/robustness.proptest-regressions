@@ -5,3 +5,4 @@
 # It is recommended to check this file in to source control so that
 # everyone who runs the test benefits from these saved cases.
 cc 171a9b667e0f3968cf616636ed847dbb7485533b60cc7b83bf4274c0ba35d3bf # shrinks to cols = 1, rows = 1, stream = [225, 159, 152, 0], resizes = [(1, 1, 0)]
+cc 8a2bab644c12ccb72d71d3b81d451c54068f8d4137ccdbef85b7797a541f8eac # shrinks to cols = 25, rows = 1, lines = [23, 23, 23, 45, 45, 23, 0, 0, 45, 0, 0, 23, 45, 0, 0, 0, 0, 0], cursor_row = 0, push = false, from_home = false, steps = [(1, 1, 0), (1, 1, 0)]

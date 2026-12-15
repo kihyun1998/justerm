@@ -385,3 +385,166 @@ fn output_after_a_clear_does_not_join_the_last_history_line() {
     assert_eq!(row(&t, 0), "a");
     assert_eq!(t.scrollback_len(), 29);
 }
+
+fn full_ten_by_four() -> Engine {
+    let mut t = Engine::new(10, 4);
+    t.feed(b"h1\r\nh2\r\nh3\r\nh4\r\ns1\r\ns2\r\ns3\r\ns4");
+    assert_eq!((t.scrollback_len(), cursor_row(&t)), (4, 3));
+    t
+}
+
+fn screen(t: &Engine) -> Vec<String> {
+    (0..t.grid().rows()).map(|r| row(t, r)).collect()
+}
+
+fn numbered(t: &mut Engine, n: usize) {
+    let text = (1..=n)
+        .map(|i| format!("n{i}"))
+        .collect::<Vec<_>>()
+        .join("\r\n");
+    t.feed(text.as_bytes());
+}
+
+#[test]
+fn a_grow_after_an_erase_from_the_last_row_takes_nothing_from_before_it() {
+    let mut t = full_ten_by_four();
+    t.feed(b"\x1b[2J");
+    t.resize(10, 8);
+    assert_eq!(t.scrollback_len(), 4);
+    assert_eq!(cursor_row(&t), 3);
+    assert_eq!(screen(&t), vec![""; 8]);
+}
+
+#[test]
+fn an_erase_from_home_on_a_one_row_screen_holds_the_history_too() {
+    let mut t = Engine::new(10, 1);
+    t.feed(b"h1\r\nh2\r\nh3\x1b[H\x1b[J");
+    assert_eq!(t.scrollback_len(), 2);
+    t.resize(10, 4);
+    assert_eq!(t.scrollback_len(), 2);
+    assert_eq!(cursor_row(&t), 0);
+    assert_eq!(screen(&t), vec![""; 4]);
+}
+
+#[test]
+fn rows_scrolled_out_after_the_erase_still_come_back_on_a_grow() {
+    let mut t = full_ten_by_four();
+    t.feed(b"\x1b[2J\x1b[H");
+    numbered(&mut t, 6);
+    assert_eq!((t.scrollback_len(), cursor_row(&t)), (6, 3));
+    t.resize(10, 8);
+    assert_eq!(t.scrollback_len(), 4);
+    assert_eq!(cursor_row(&t), 5);
+    assert_eq!(screen(&t), ["n1", "n2", "n3", "n4", "n5", "n6", "", ""]);
+}
+
+#[test]
+fn a_widening_after_the_erase_takes_nothing_from_before_it() {
+    let mut t = full_ten_by_four();
+    t.feed(b"\x1b[2J\x1b[H");
+    t.feed(format!("{}\r\n{}", "a".repeat(20), "c".repeat(20)).as_bytes());
+    assert_eq!((t.scrollback_len(), cursor_row(&t)), (4, 3));
+    t.resize(20, 4);
+    assert_eq!(t.scrollback_len(), 4);
+    assert_eq!(row(&t, 0), "a".repeat(20));
+}
+
+#[test]
+fn what_is_held_back_follows_a_column_change() {
+    for (cols, history, alt) in [(5, 8, false), (20, 2, false), (5, 8, true), (20, 2, true)] {
+        let mut t = Engine::new(10, 4);
+        t.feed(
+            format!(
+                "{}\r\n{}\r\ns1\r\ns2\r\ns3\r\ns4",
+                "A".repeat(20),
+                "C".repeat(20)
+            )
+            .as_bytes(),
+        );
+        assert_eq!((t.scrollback_len(), cursor_row(&t)), (4, 3));
+        t.feed(b"\x1b[2J");
+        if alt {
+            t.feed(b"\x1b[?1049h");
+        }
+        t.resize(cols, 4);
+        assert_eq!(t.scrollback_len(), history, "{cols} columns, alt {alt}");
+        t.resize(cols, 8);
+        t.feed(b"\x1b[?1049l");
+        assert_eq!(
+            t.scrollback_len(),
+            history,
+            "{cols} columns, alt {alt}, grown"
+        );
+        assert_eq!(screen(&t), vec![""; 8], "{cols} columns, alt {alt}, grown");
+    }
+}
+
+#[test]
+fn what_is_held_back_leaves_with_the_rows_the_cap_evicts() {
+    let mut t = Engine::with_scrollback(10, 4, 6);
+    t.feed(b"h1\r\nh2\r\nh3\r\nh4\r\ns1\r\ns2\r\ns3\r\ns4\x1b[2J\x1b[H");
+    numbered(&mut t, 10);
+    assert_eq!((t.scrollback_len(), cursor_row(&t)), (6, 3));
+    t.resize(10, 8);
+    assert_eq!(t.scrollback_len(), 2);
+    assert_eq!(
+        screen(&t),
+        ["n3", "n4", "n5", "n6", "n7", "n8", "n9", "n10"]
+    );
+}
+
+#[test]
+fn nothing_is_held_back_once_the_history_is_dropped() {
+    for name in ["RIS", "ED 3", "Engine::clear"] {
+        let mut t = full_ten_by_four();
+        t.feed(b"\x1b[2J");
+        match name {
+            "RIS" => t.feed(b"\x1bc"),
+            "ED 3" => t.feed(b"\x1b[3J"),
+            _ => assert!(t.clear()),
+        }
+        assert_eq!(t.scrollback_len(), 0, "{name}");
+        t.feed(b"\x1b[H");
+        numbered(&mut t, 6);
+        assert_eq!((t.scrollback_len(), cursor_row(&t)), (2, 3), "{name}");
+        t.resize(10, 8);
+        assert_eq!(t.scrollback_len(), 0, "{name}");
+        assert_eq!(
+            screen(&t),
+            ["n1", "n2", "n3", "n4", "n5", "n6", "", ""],
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn an_erase_on_the_alt_screen_leaves_the_primary_history_to_a_grow() {
+    let mut t = full_ten_by_four();
+    t.feed(b"\x1b[?1049h\x1b[2J\x1b[?1049l");
+    t.resize(10, 8);
+    assert_eq!(t.scrollback_len(), 0);
+    assert_eq!(row(&t, 0), "h1");
+}
+
+#[test]
+fn a_grow_while_the_alt_screen_is_up_takes_nothing_from_before_the_erase() {
+    let mut t = full_ten_by_four();
+    t.feed(b"\x1b[2J\x1b[?1049h");
+    t.resize(10, 8);
+    t.feed(b"\x1b[?1049l");
+    assert_eq!(t.scrollback_len(), 4);
+    assert_eq!(cursor_row(&t), 3);
+    assert_eq!(screen(&t), vec![""; 8]);
+}
+
+#[test]
+fn what_is_held_back_leaves_with_the_rows_a_shrink_evicts() {
+    let mut t = Engine::with_scrollback(10, 4, 6);
+    t.feed(b"h1\r\nh2\r\nh3\r\nh4\r\ns1\r\ns2\r\ns3\r\ns4\x1b[2J\x1b[H");
+    numbered(&mut t, 4);
+    t.resize(10, 1);
+    assert_eq!(t.scrollback_len(), 6);
+    t.resize(10, 4);
+    assert_eq!(t.scrollback_len(), 3);
+    assert_eq!(screen(&t), ["n1", "n2", "n3", "n4"]);
+}

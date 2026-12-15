@@ -97,8 +97,9 @@ From the source, `docs/architecture.md` §Cell / §Viewport / §Hidden VT state,
 `ED 3` (`Term::erase_history`) drops all of it in band; `Term::clear` drops it out of band together
 with the rows above the cursor's logical line, which it first moves into history so one drop takes
 both (their absolute lines do not change in the move, so no holder moves until the drop). All three
-call `Term::lines_left_the_front(n)`, which advances `evicted_total` and repairs **five** holders:
-selection, search highlights, markers, tracked points and the change watches. Until the adversarial
+call `Term::lines_left_the_front(n)`, which advances `evicted_total` and repairs **six** holders:
+selection, search highlights, markers, tracked points, the change watches and `held_history`, the
+rows a resize may not take back onto the screen ([reflow](reflow.md), #1115). Until the adversarial
 pass on #936 the cap kept its own copy of that call list, and `ED 3`'s first version named three
 holders and missed search highlights. Each caller sets `display_offset` itself (the cap decrements
 it, the other two zero it), and that is not optional: every viewport read computes

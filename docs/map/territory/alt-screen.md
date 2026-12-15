@@ -92,6 +92,7 @@ From reading the source and tests at HEAD 7bb31f7.
   | tracked points | `alt_tracked` cleared on leave, unannounced; a point of the inactive buffer answers `None` (#691) | scoped to the active buffer |
   | paint change record | per buffer (`normal_watch` / `alt_watch`, #967) | a coordinate carries its buffer (`LineRef::alt`) |
   | kitty keyboard flags + stack | swapped per screen (`swap_kitty_keyboard`, #941) | independent of the primary's |
+  | history hold (`held_history`, #1115) | unchanged: it belongs to the primary's scrollback | an erase on alt leaves it; `ED 3` on alt lowers it with the history it drops; a resize carries it with the primary pane ([reflow](reflow.md)) |
   | DECSC slot | swapped per screen (`decsc` / `decsc_inactive`, `swap_decsc`, #1088) — xterm `sc[whichBuf]`, xterm.js `Buffer.savedX`/`savedY`, ghostty `Screen.saved_cursor`, alacritty `grid.saved_cursor` | the alt slot rides the alt re-fit, the primary slot the primary reflow; the alt slot survives leaving and re-entering, as in all four references (xterm `ToAlternate` / `SwitchBufs` leave `sc[1]`, `charproc.c:9523-9592`; xterm.js `Buffer.clear` leaves `savedX`/`savedY`, `common/buffer/Buffer.ts:147-157`; ghostty reuses its alternate `Screen`, `Terminal.zig:4281`; alacritty resets `saved_cursor` only on RIS, `grid/mod.rs:343`) |
 
 - **What does not swap.** Tab stops, scroll margins, DEC modes (mouse, bracketed paste, DECAWM…),

@@ -619,6 +619,10 @@ Z"`, and a search across the wrap went from 1 hit to 0). It now lives on the
   moves any onto the screen; `set_grow_from_history(false)` extends that to every resize, for a
   consumer behind a ConPTY. On by default, survives RIS. The rule and its measurements:
   `docs/map/territory/reflow.md`.
+- **A resize brings back nothing from before an erase of the whole screen** (#1115). After `ED 2`, or
+  `ED 0` from the top-left cell, on the primary screen, the history as it then stood stays history
+  across every later resize, wherever the cursor is, as in PuTTY; what scrolls into history afterwards
+  may still come back on a grow. `docs/map/territory/reflow.md`.
 - **The alt screen resizes but does not reflow.** Both grids take the new dimensions on every resize
   — that part is load-bearing, because leaving alt used to restore an old-sized grid and a damage-driven
   render could panic on the mismatch — but only the **primary** re-splits its content. Reflow re-wraps

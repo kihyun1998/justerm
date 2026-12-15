@@ -173,9 +173,25 @@ is the consumer-facing contract. No record governs it.
   - **The rows left over are blank rows at the bottom**, from `Grid::set_screen`'s pad; nothing is
     materialised for them.
   - **A cursor on the last row, or with content below it, still takes a grow from history**
-    (maintainer, 2026-11-09, #1100: the issue did not ask to change it). xterm.js and ghostty take
+    (maintainer, 2026-11-09, #1100: the issue did not ask to change it), except history from before
+    an erase of the whole screen (next bullet, #1115). xterm.js and ghostty take
     the narrower position when the cursor is not on the last row, whatever is below it; alacritty
     always takes. Their rows are in the reference note below.
+- **Nothing from before an erase of the whole primary screen comes back** (#1115; maintainer,
+  2026-12-15, at the confirm stop: PuTTY's model, with `erase_to_scrollback` off as well as on; a
+  judgement, theirs to reverse). `Term::held_history` is how many rows at the front of the scrollback
+  no resize takes onto the screen. `Term::erase_display` sets it to the scrollback's length on `ED 2`
+  or `ED 0` from home on the primary, after any rows `erase_to_scrollback` pushed, so those are held
+  too; an erase on the alt screen leaves it. `Term::lines_left_the_front` lowers it by the rows the
+  cap, `ED 3` and `Term::clear` drop, and RIS rebuilds the `Term` with it at 0. A resize hands it in
+  as `ReflowDims::held_history` (0 for the alt pane); `reflow_pane` carries it through the re-split as
+  a point riding `pts` beside the screen top, raises the floor to it, and returns it less the rows
+  the cap evicted as `PaneReflow::held_history`. The point lands on a line start, since the erase
+  ends the wrap from the scrollback ([soft-wrap](soft-wrap.md)). Rows a scroll or a shrink pushes
+  afterwards sit behind it and still come back on a grow, as the decision says, also at a full
+  scrollback, where PuTTY stops counting them (the reference note below).
+  - **A divergence from xterm.js**, which keeps nothing across an `ED 2` and takes a grow from
+    history whenever the cursor is on the last row. The rows are in the reference note below.
 - **`set_grow_from_history(false)` stops every resize from moving history onto the screen**
   (maintainer, 2026-11-09, #1100, shown the measurements below), through
   `ReflowDims::grow_from_history` into the same floor. It is for a consumer with a ConPTY in front
@@ -263,6 +279,8 @@ population plus the tracked-point registry, the latter with no cap ([tracked poi
   — dropping the selection on an alt-screen resize.
 - [A resize and the history above the screen](../../agents/reference-facts.md#a-resize-and-the-history-above-the-screen-1100-verified-2026-11-09)
   — when each reference takes a grow from history, and what xterm.js does behind a ConPTY (#1100).
+- [An erase from the top and a later grow](../../agents/reference-facts.md#an-erase-from-the-top-and-a-later-grow-1115-verified-2026-12-15)
+  — PuTTY's `tempsblines`, and xterm.js keeping nothing across `ED 2` (#1115).
 - The DECAWM divergence is argued against ghostty's `Terminal.zig` with no pinned row.
 
 ## Cross-cutting invariants

@@ -85,7 +85,8 @@ ADR-0025 is authoritative; this is routing plus what the source shows.
   next at the top of the screen: `clear` under a 100-cell line glued the next output onto it, and a
   narrowing kept the join as the cursor's line and cut it for good (2872 cells → 2832). xterm.js has
   the flag on the continuation row, so resetting row 0 ends it there (`InputHandler.ts:1196-1201` @
-  `699f553`).
+  `699f553`). The history hold of #1115 relies on it too: after `ED 2` or `ED 0` from home, the
+  first row a resize may take back starts a line ([reflow](reflow.md)).
 - **At `top == 0` the seam is the last scrollback row** on the primary (the readers walk
   `[scrollback ++ grid]` as one buffer), so `Term::end_history_wrap` clears that row's wrap and
   artefact marker

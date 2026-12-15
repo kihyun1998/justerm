@@ -116,6 +116,37 @@ proptest! {
             prop_assert!(frame.display_offset as usize <= engine.scrollback_len());
         }
     }
+
+    #[test]
+    fn after_an_erase_from_the_top_nothing_from_before_it_comes_back(
+        cols in 1usize..=40,
+        rows in 1usize..=12,
+        lines in proptest::collection::vec(0usize..=60, 0..=40),
+        cursor_row in 0usize..=12,
+        push in any::<bool>(),
+        from_home in any::<bool>(),
+        steps in proptest::collection::vec((1usize..=40, 1usize..=12, 0usize..=6), 1..=8),
+    ) {
+        const CAP: usize = 30;
+        let mut engine = Engine::with_scrollback(cols, rows, CAP);
+        engine.set_erase_to_scrollback(push);
+        for len in &lines {
+            engine.feed(format!("{}\r\n", "x".repeat(*len)).as_bytes());
+        }
+        engine.feed(format!("\x1b[{};1H", cursor_row + 1).as_bytes());
+        engine.feed(if from_home { &b"\x1b[H\x1b[J"[..] } else { &b"\x1b[2J"[..] });
+        for (c, r, newlines) in steps {
+            engine.feed("\r\n".repeat(newlines).as_bytes());
+            engine.resize(c, r);
+            let grid = engine.grid();
+            for row in 0..grid.rows() {
+                prop_assert!(
+                    grid.row(row).iter().all(|cell| cell.c() != 'x'),
+                    "row {} after a resize to {}x{}", row, c, r
+                );
+            }
+        }
+    }
 }
 
 // ---- the verbs the lanes above never reach (#536) ---------------------------------------

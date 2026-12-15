@@ -172,6 +172,15 @@ impl Engine {
     /// Otherwise a resize may bring scrollback lines onto the screen, unless
     /// [`set_grow_from_history`](Self::set_grow_from_history) is off.
     ///
+    /// **Nothing comes back from before an erase of the whole screen.** After `ED 2` (`CSI 2 J`), or
+    /// `ED 0` with the cursor at the top-left cell, on the primary screen, no resize moves a line
+    /// that was in the scrollback at that erase onto the screen, wherever the cursor is. With
+    /// [`set_erase_to_scrollback`](Self::set_erase_to_scrollback) on, that includes the lines the
+    /// erase itself pushed. Lines that enter the scrollback after it, by output scrolling or a
+    /// resize that shrinks the screen, may come back as above. This is PuTTY's rule: the program
+    /// threw those lines away, so growing the window does not show them again
+    /// ([#1115](https://github.com/kihyun1998/justerm/issues/1115)).
+    ///
     /// **The logical line holding the cursor is not reflowed**, on a narrowing or a widening: its
     /// rows are cut or padded to the new width, and the cursor stays on its row, clamped onto the
     /// last column if the row got narrower than it. A shell's SIGWINCH redraw climbs to its prompt
@@ -605,7 +614,8 @@ impl Engine {
     /// ([ADR-0017](https://github.com/kihyun1998/justerm/blob/master/docs/adr/0017-core-consumer-boundary-mechanism-vs-policy.md)).
     /// Off by default; survives RIS. Turning it on is PuTTY's *Push erased text into scrollback*,
     /// so a program's `clear` or a `Ctrl+L` leaves what was on screen in the scrollback. The
-    /// primary screen only. The rule is on [`Term::set_erase_to_scrollback`].
+    /// primary screen only. A later [`resize`](Self::resize) does not bring the pushed lines back
+    /// onto the screen. The rule is on [`Term::set_erase_to_scrollback`].
     pub fn set_erase_to_scrollback(&mut self, on: bool) {
         self.term.set_erase_to_scrollback(on);
     }

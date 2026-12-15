@@ -105,6 +105,7 @@ pub struct Term {
     /// survives RIS. On by default; set through `set_grow_from_history`.
     grow_from_history: bool,
     erase_to_scrollback: bool,
+    held_history: usize,
     /// The window title the application last set (OSC 0/2), retained so a title pop has
     /// something to restore (#823). Application state, so it dies on RIS:
     /// `docs/map/invariant/ris-keeps-configuration-drops-coordinates.md`.
@@ -766,6 +767,7 @@ impl Term {
             erase_saved_lines: true,
             grow_from_history: true,
             erase_to_scrollback: false,
+            held_history: 0,
             window_title: String::new(),
             icon_name: String::new(),
             window_title_stack: Vec::new(),
@@ -1175,7 +1177,10 @@ impl Term {
     /// written ones are pushed; blank rows below the last written one are not. The rows leave as
     /// a line feed at the bottom of the screen moves them, so the scrollback cap, a scrolled-up
     /// view, the selection, markers and tracked points behave as for any scroll. The screen is
-    /// then blank as the erase leaves it, and the cursor does not move.
+    /// then blank as the erase leaves it, and the cursor does not move. A later [`Term::resize`]
+    /// does not move them back onto the screen, as it moves no line that was in the scrollback at
+    /// an erase of the whole screen from the top, with this setting on or off
+    /// ([#1115](https://github.com/kihyun1998/justerm/issues/1115)).
     ///
     /// `ED 0` elsewhere, `ED 1` and the alternate screen erase in place as before. `ED 3` is
     /// separate: a `clear` that sends `ED 2` then `ED 3` pushes the screen and then drops the
@@ -1266,6 +1271,7 @@ impl Term {
             limit,
             reflow: true,
             grow_from_history: self.grow_from_history,
+            held_history: self.held_history,
         };
         let scrollback = std::mem::take(&mut self.scrollback);
         if self.on_alt {
@@ -1299,6 +1305,7 @@ impl Term {
                 ReflowDims {
                     limit: 0,
                     reflow: false,
+                    held_history: 0,
                     ..dims
                 },
                 None,
@@ -1347,6 +1354,7 @@ impl Term {
             );
             self.alt_grid.set_screen(r.screen, cols, rows);
             self.scrollback = r.scrollback;
+            self.held_history = r.held_history;
             self.primary_cursor_on_alt = r.cursor;
             let (decsc_line, decsc_col) = r.extras[decsc_off];
             let decsc_row = decsc_line.saturating_sub(r.evicted + self.scrollback.len());
@@ -1459,6 +1467,7 @@ impl Term {
             );
             self.grid.set_screen(r.screen, cols, rows);
             self.scrollback = r.scrollback;
+            self.held_history = r.held_history;
             self.cursor.set_point(r.cursor, rows, cols);
             self.normal_watch
                 .reflowed(&r.extras[watch_off..], r.evicted);
@@ -1503,6 +1512,7 @@ impl Term {
                 ReflowDims {
                     limit: 0,
                     reflow: false,
+                    held_history: 0,
                     ..dims
                 },
                 None,
@@ -2872,8 +2882,11 @@ impl Term {
         let (cr, cc) = (self.cursor.row, self.cursor.col);
         let at_home = (cr, cc) == (0, 0);
         let whole_screen_from_top = mode == 2 || (mode == 0 && at_home);
-        if whole_screen_from_top && self.erase_to_scrollback && !self.on_alt {
-            self.push_written_rows_into_history();
+        if whole_screen_from_top && !self.on_alt {
+            if self.erase_to_scrollback {
+                self.push_written_rows_into_history();
+            }
+            self.held_history = self.scrollback.len();
         }
         match mode {
             0 => {
@@ -2972,6 +2985,7 @@ impl Term {
     /// and those on a dropped line go (#118, #691). The view is the caller's.
     fn lines_left_the_front(&mut self, n: usize) {
         self.evicted_total += n as u64;
+        self.held_history = self.held_history.saturating_sub(n);
         self.selection_evict_oldest(n);
         self.invalidate_search_highlights();
         self.markers_evict_oldest(n);
@@ -3380,6 +3394,7 @@ struct ReflowDims {
     reflow: bool,
     /// Whether this pane's history may move onto its screen (`Term::set_grow_from_history`).
     grow_from_history: bool,
+    held_history: usize,
 }
 
 /// The result of reflowing one pane.
@@ -3399,6 +3414,7 @@ struct PaneReflow {
     /// no history, it is every row the shrink pushed off the top. An extra whose raw line is below
     /// this **is not in the buffer any more** — the caller decides what that means for its kind.
     evicted: usize,
+    held_history: usize,
 }
 
 /// A saved cursor's column and deferred wrap after [`reflow_pane`] mapped its point to `col` at
@@ -3450,6 +3466,7 @@ fn reflow_pane(
     pts.push((scroll_len + point.0, point.1));
     pts.extend_from_slice(extra_abs);
     // The screen's top row rides last and leaves before the extras are returned.
+    pts.push((dims.held_history, 0));
     pts.push((scroll_len, 0));
 
     // A kept run holds the cursor's line (#1082, #1083), so the cursor keeps its row and its
@@ -3469,6 +3486,10 @@ fn reflow_pane(
     };
     // A top row that landed inside a line leaves that whole line in the history.
     let screen_top = pts
+        .pop()
+        .map_or(0, |(line, col)| line + usize::from(col > 0));
+    places.pop();
+    let held = pts
         .pop()
         .map_or(0, |(line, col)| line + usize::from(col > 0));
     places.pop();
@@ -3502,7 +3523,8 @@ fn reflow_pane(
         screen_top.min(cursor_abs)
     } else {
         0
-    };
+    }
+    .max(held);
     let split = all.len().saturating_sub(dims.rows).max(floor);
     let history: Vec<Row> = all.drain(0..split).collect();
     let mut sb: VecDeque<Row> = history.into();
@@ -3538,6 +3560,7 @@ fn reflow_pane(
             .collect(),
         places: places[1..].to_vec(),
         evicted: dropped,
+        held_history: held.saturating_sub(dropped),
         screen: all,
         scrollback: sb,
     }

@@ -243,3 +243,16 @@ fn it_stays_on_after_a_full_reset() {
     assert_eq!(history(&mut e), ["a", "b"]);
     assert!(e.erase_to_scrollback());
 }
+
+#[test]
+fn a_grow_brings_back_nothing_the_erase_pushed() {
+    let mut e = pushing(10, 4);
+    e.feed(b"h1\r\nh2\r\nh3\r\nh4\r\ns1\r\ns2\r\ns3\r\ns4\x1b[2J");
+    assert_eq!(e.scrollback_len(), 8);
+
+    e.resize(10, 8);
+
+    assert_eq!(e.scrollback_len(), 8);
+    assert_eq!(screen(&e, 8), vec![""; 8]);
+    assert_eq!(e.cursor().row, 3);
+}
