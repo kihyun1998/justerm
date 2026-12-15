@@ -68,13 +68,21 @@ no gate list or count.
 
 - **Language**: comments, `CLAUDE.md`, `GLOSSARY.md`, `docs/adr/` and `docs/map/` are English (LLM token
   efficiency — agents read `docs/map/` at *every* start). Other human-facing docs are Korean.
-- **What a comment holds**: a comment says what the code *is*. Why it is this way, what it deliberately
-  leaves out, the trap and the measured value go to the territory note under `docs/map/`; history goes to
-  the commit message. Comments written before this rule still carry the rest: never delete one whose
-  content the map does not yet hold — move it first (`decant`). **And a comment on a *published* item
+- **What a comment holds**: A comment is one of: a license header; behaviour forced by an outside
+  dependency, platform, vendor or protocol we cannot reshape (Rust's `SAFETY:` on `unsafe` is one); a tool
+  directive; a doc comment on a public API; an issue or RFC link for a constraint the code cannot express.
+  Nothing else: a surprise in our own code is fixed, not explained. A measured value, an outside
+  constraint and the reason behind a design judgement go to the territory note under `docs/map/`. Where
+  none seems to hold it, search the folder and the code symbol first; only then start a new note, named
+  for what the system does there, not for the file. A workaround's reason goes nowhere: the workaround is
+  fixed. History goes to the commit message. Comments written before this rule may still carry what the
+  map keeps: never delete one whose content the map does not yet hold — move it there first (`decant`).
+  **And a comment on a *published* item
   is read by someone who cannot open `#721`** — a doc-comment ships verbatim to docs.rs and into the
   generated `.d.ts`, so name the thing or link the number, never leave it bare. Which surfaces those
   are, and why: `docs/map/territory/published-surface.md`.
+- **Refactoring standard**: The refactoring standard is `docs/agents/refactoring.md`; `check-it`'s
+  refactoring reviewer reads it.
 - **Commit messages**: reference the GitHub issue (`feat: ... (#12)`), with no `Co-Authored-By`
   trailer.
 - **Compliance is cumulative**: VT conformance (an 8.6K-SLoC-class long tail) is not written in one pass —
@@ -101,4 +109,4 @@ copied here.
 | Seeing another OS before CI does (`justerm-pty`'s real-process tests) | `docs/agents/local-os-checks.md` — CI still runs all three |
 | A workflow adds or changes an action | ADR-0006 (`docs/adr/`) — the pinning convention |
 | Consumer (penterm) wiring, the proof method per layer, architecture prior art | `docs/agents/theflow.md` § Crate / module map · § Step 4 · "Architecture prior art" |
-| `/teach` | `teach/README.md`, first |
+| `/ki-teach` | `teach/README.md`, first |
