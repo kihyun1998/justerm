@@ -39,6 +39,18 @@ From the ADRs above, `docs/architecture.md`, and the source; the web half is hel
 - **Follow-bottom is "stay"** (`Term::linefeed_inner`): an accrual while scrolled up bumps the offset
   so the same lines stay in view; a cap eviction while scrolled up lowers it and forces a full repaint
   ([grid & scrollback](grid-and-scrollback.md)).
+- **A consumer can make output return the view instead** (#1112): with `Engine::set_scroll_on_output`
+  on (off by default), `Engine::feed` ends with `Term::scroll_to_bottom` whenever the
+  feed was non-empty, so the next frame is `Full` at offset 0 and selection, highlights and markers
+  behave as for that call. **Activity is any fed byte**, a query or a bell included: the
+  **maintainer's call** at #1112's confirm stop, over the issue body's narrower screen-changing set,
+  decided on PuTTY and xterm both counting arriving data rather than classifying it
+  ([reference](../../agents/reference-facts.md#output-while-scrolled-up-and-a-setting-that-returns-the-view-1112-verified-2026-12-15)).
+  It lives in core because a `justerm-pty` session's `on_output` sees only bytes and cannot call
+  `scroll_to_bottom` after each feed. The setting is a field of `Engine`, not `Term`: only `feed`
+  reads it, and RIS rebuilds `Term` alone, so it survives RIS with no copy-back. On the alt screen it does nothing, as `set_display_offset`
+  does nothing there. xterm's `DECSET ?1010`, the application's toggle of the same behaviour, is not
+  implemented.
 - **A move of the window sets full damage**, and while scrolled up content damage is not reported at
   all (`Term::damage`, `Term::frame_damage` answer an empty `Partial`) and `scroll_delta` is `None` —
   the frozen view must not be shifted by a content scroll ([damage](damage.md)).
@@ -126,7 +138,8 @@ producer step; finite sensitivities are not validated (Known holes).
   `Term::screen_link_at`, `Term::screen_underline_color_at`, `Term::viewport_link_at`
 - `justerm-core/src/term.rs` — `Term::linefeed_inner` (follow-bottom), `Term::scrollback_len`
 - `justerm-core/src/lib.rs` — `Engine::scroll_up`, `Engine::scroll_down`, `Engine::scroll_to_bottom`,
-  `Engine::scrollback_len`
+  `Engine::scrollback_len`, `Engine::feed` (the return on output), `Engine::set_scroll_on_output`
+- Tests: `justerm-core/tests/scroll_on_output.rs`, `justerm-core/tests/session.rs`
 - `justerm-core/src/serialize.rs` — the header's `display_offset` / `scrollback_len`
 - `justerm-web/src/scroll-control.ts` — `WheelScroller` (`consumeWheelEvent`, `setOptions`, `reset`),
   `wheelGoesToApp`, `wheelScrollTarget`, `routeWheel`, `WheelAction`, `scrollsToBottomOnInput`
@@ -139,6 +152,8 @@ producer step; finite sensitivities are not validated (Known holes).
 
 ## Reference behaviour
 
+- [Output while scrolled up, and a setting that returns the view](../../agents/reference-facts.md#output-while-scrolled-up-and-a-setting-that-returns-the-view-1112-verified-2026-12-15)
+  — xterm's `scrollTtyOutput` (#1112); PuTTY's `scroll_on_disp` sites are cited on #1112.
 - [Scroll-on-user-input — both references snap](../../agents/reference-facts.md#scroll-on-user-input--both-references-snap-and-xtermjs-does-it-at-two-sites-913-verified-2026-09-16)
   — the input snap (#913).
 - [What a scrollbar drag reads on every move](../../agents/reference-facts.md#what-a-scrollbar-drag-reads-on-every-move--1-comparable-reference-and-it-reads-nothing-814-verified-2026-08-25)

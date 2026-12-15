@@ -73,6 +73,21 @@ proptest! {
         let mut engine = Engine::new(cols, rows);
         engine.feed(&stream);
     }
+
+    #[test]
+    fn with_scroll_on_output_a_non_empty_feed_ends_at_the_bottom(
+        cols in 1usize..=200,
+        rows in 1usize..=100,
+        stream in proptest::collection::vec(any::<u8>(), 1..=2048),
+    ) {
+        let mut engine = Engine::new(cols, rows);
+        engine.set_scroll_on_output(true);
+        engine.feed("\n".repeat(rows * 2).as_bytes());
+        engine.scroll_up(rows);
+        prop_assert!(engine.frame().display_offset > 0);
+        engine.feed(&stream);
+        prop_assert_eq!(engine.frame().display_offset, 0);
+    }
 }
 
 // ---- the verbs the lanes above never reach (#536) ---------------------------------------

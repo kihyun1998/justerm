@@ -89,6 +89,9 @@ and why not baseline-diff (Mosh) or per-line seqno (wezterm): **ADR-0003**.
 - The **engine** owns the full screen + scrollback ring + alt-screen + **scroll offset + follow-bottom**.
   The consumer sends scroll *intents* (wheel/page/jump-to-bottom); the engine resolves them to a window.
   ("new output while scrolled up — follow or stay?" is bound to an output event → must live here.)
+  Stay is the default; `set_scroll_on_output` (off by default, survives RIS) makes any non-empty
+  `feed` return a scrolled-up view to the bottom within that `feed`, as `scroll_to_bottom` does —
+  PuTTY's *Reset scrollback on display activity* (#1112).
 - The consumer/renderer may cache a transient **overscan band** (viewport ± a screen) for instant
   small scrolls — a cache, not ownership; the engine stays authoritative.
 - **Alt-screen** is an internal DEC mode; transparent — the engine emits whichever screen is current.
@@ -690,7 +693,9 @@ Z"`, and a search across the wrap went from 1 hit to 0). It now lives on the
   *consistent* with whatever the grid does, so revisiting SU-accrual would move the anchor path too. The
   viewport windows into history via a `display_offset` clamped to `[0, history.len()]`. New output
   while scrolled up (`display_offset > 0`) **stays** put — the offset is bumped to hold the view, not
-  yanked to the bottom (alacritty/xterm.js follow-bottom). History is a flat line ring; semantic
+  yanked to the bottom (alacritty/xterm.js follow-bottom), unless the consumer turns on
+  `set_scroll_on_output`, when any fed byte returns the view to the bottom (PuTTY's default, #1112).
+  History is a flat line ring; semantic
   grouping (Warp's command "blocks") is a *consumer* concern above the engine, never in it. [#3]
 - **The per-newline scroll cost is the eviction's alloc/copy, not the row shift — recycle the row
   buffer (no ring).** `#41` profiled `feed` as the dominant flood cost and blamed `scroll_up_region`'s

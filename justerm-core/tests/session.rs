@@ -188,6 +188,22 @@ fn output_while_scrolled_up_sends_a_frame_though_it_leaves_no_damage() {
 }
 
 #[test]
+fn with_scroll_on_output_output_while_scrolled_up_sends_a_full_frame_at_the_bottom() {
+    let (mut session, rec) = subscribed(10, 2);
+    session.edit(|engine| engine.set_scroll_on_output(true));
+    session.feed(b"1\r\n2\r\n3\r\n4");
+    session.edit(|engine| engine.scroll_up(1));
+    session.pump();
+    rec.0.lock().unwrap().clear();
+    session.feed(b"\r\n5");
+    session.pump();
+    assert_eq!(rec.count(), 1);
+    let frame = decode(&rec.0.lock().unwrap()[0]).unwrap();
+    assert_eq!(frame.kind, FrameKind::Full);
+    assert_eq!((frame.display_offset, frame.scrollback_len), (0, 3));
+}
+
+#[test]
 fn a_clear_sends_a_full_frame_on_the_next_pump() {
     let (mut session, rec) = subscribed(10, 2);
     session.feed(b"1\r\n2\r\n3");

@@ -3793,3 +3793,16 @@ microsoft/terminal is not in the pinned corpus; these were read at tag `v1.21.32
 | `portable-pty` passes `PSEUDOCONSOLE_RESIZE_QUIRK`, so the resize keeps the buffer's own invalidations rather than invalidating everything; measured, every shape repainted from `ESC[H` | microsoft/terminal `0c98216`, portable-pty 0.9.0 | `src/renderer/vt/state.cpp:306-313`; `src/win/psuedocon.rs:87-89` |
 | A frame moving to (0,0) emits cursor home | microsoft/terminal `0c98216` | `src/renderer/vt/XtermEngine.cpp:252-256` |
 
+## Output while scrolled up, and a setting that returns the view (#1112, verified 2026-12-15)
+
+xterm at `6380a3e` (`../.refs/xterm`).
+
+| Fact | Reference | Site |
+|---|---|---|
+| Each PTY read scrolls to the bottom when the scrollbar is shown, `scrollttyoutput` is on and the view is scrolled up (`topline < 0`), before the bytes are parsed | xterm | `charproc.c:6789-6794` (`in_put`) |
+| `scrollTtyOutput` defaults on; `DECSET ?1010` lets the application toggle it | xterm | `charproc.c:471`, `:7846-7848`; `ptyx.h:1249` |
+
+xterm counts arriving data, not what it does to the screen. justerm counts the same, any non-empty
+`Engine::feed` (the maintainer's call on #1112, over the issue body's screen-changing set). `feed`
+is the read, so the return lands within it. justerm's default is the other one (stay), xterm.js's
+and alacritty's per #3; `DECSET ?1010` is not implemented.

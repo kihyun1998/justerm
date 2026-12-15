@@ -88,7 +88,8 @@ From the source, `docs/architecture.md` §Cell / §Viewport / §Hidden VT state,
   records this as matching xterm.js (which carries a `FIXME` to accrue) and trailing xterm and
   alacritty, which rotate it into history — a deliberate divergence toward the weaker reference.
 - Follow-bottom = stay: with `display_offset > 0` an accrual bumps the offset so the same lines stay in
-  view ([viewport](viewport.md)).
+  view, unless a consumer has turned on `set_scroll_on_output` (#1112), which returns the view to the
+  bottom at the end of the feed ([viewport](viewport.md)).
 
 **Leaving history from the front — one funnel (#936).** The cap evicts one line per linefeed;
 `ED 3` (`Term::erase_history`) drops all of it in band; `Term::clear` drops it out of band together

@@ -68,6 +68,7 @@ pub struct Engine {
     term: Term,
     /// What [`Engine::frame_pending`] answers.
     frame_pending: bool,
+    scroll_on_output: bool,
 }
 
 impl Engine {
@@ -81,6 +82,7 @@ impl Engine {
             parser: Parser::new(),
             term: Term::new(cols, rows),
             frame_pending: true,
+            scroll_on_output: false,
         }
     }
 
@@ -91,6 +93,7 @@ impl Engine {
             parser: Parser::new(),
             term: Term::with_scrollback(cols, rows, scrollback_limit),
             frame_pending: true,
+            scroll_on_output: false,
         }
     }
 
@@ -132,6 +135,9 @@ impl Engine {
             rest = &rest[i + 1..];
         }
         self.parser.advance(&mut self.term, rest);
+        if self.scroll_on_output && !bytes.is_empty() {
+            self.term.scroll_to_bottom();
+        }
         self.frame_pending = true;
     }
 
@@ -590,6 +596,26 @@ impl Engine {
     /// Whether [`set_grow_from_history`](Self::set_grow_from_history) is on.
     pub fn grow_from_history(&self) -> bool {
         self.term.grow_from_history()
+    }
+
+    /// Choose whether new output returns a scrolled-up view to the live screen — consumer policy
+    /// injected into a core mechanism
+    /// ([ADR-0017](https://github.com/kihyun1998/justerm/blob/master/docs/adr/0017-core-consumer-boundary-mechanism-vs-policy.md)).
+    /// Off by default, where new output leaves the view on the lines it shows. It survives RIS,
+    /// which rebuilds the terminal state the engine holds and not the engine's own settings.
+    ///
+    /// When on, each non-empty [`feed`](Self::feed) ends as
+    /// [`scroll_to_bottom`](Self::scroll_to_bottom) does, so a view scrolled up on the primary
+    /// screen comes back and the next frame is `Full`: PuTTY's *Reset scrollback on display
+    /// activity* and xterm's `scrollTtyOutput`. Any byte counts, a query or a bell as much as
+    /// printed text. The alternate screen has no scrollback to return from.
+    pub fn set_scroll_on_output(&mut self, on: bool) {
+        self.scroll_on_output = on;
+    }
+
+    /// Whether [`set_scroll_on_output`](Self::set_scroll_on_output) is on.
+    pub fn scroll_on_output(&self) -> bool {
+        self.scroll_on_output
     }
 
     /// Clear the selection.
