@@ -3439,6 +3439,13 @@ terminal layer's job or the embedding app's, and exactly which input counts.
 Both are in the terminal layer, not the surrounding application. That convergence is what the routing
 argument rests on; neither erects it alone.
 
+**The opt-out (#1114).** justerm takes xterm.js's row: `TerminalOptions.scrollOnUserInput`, default
+`true`, changeable on a live `Terminal` with `setScrollOnUserInput`; it gates the snap only, not the
+selection drop below. **PuTTY is not in `../.refs` and therefore has no row here**; it has the same
+switch with the other default, *Reset scrollback on keypress* (`ScrollOnKey`), off. #1114's body names
+its sources, read at `github/putty` `7003b43` (`settings.c`, `terminal.c`); upstream
+`git.tartarus.org/simon/putty.git` at `d6705bb` still holds both facts (2026-12-15).
+
 ### The selection is dropped at the same moment, and it is NOT behind the scroll guard
 
 The two behaviours share only *"is this user input?"*. xterm.js fires `_onUserInput` **outside** the

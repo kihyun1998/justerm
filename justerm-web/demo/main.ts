@@ -83,6 +83,7 @@ const bootFontWeightBold = bootWeight("fontWeightBold");
 const bootSubpixel = bootParams.get("subpixelAntialiasing");
 // #908: a `Terminal` construction option, so it too is only reachable by booting with it set.
 const bootScrollSensitivity = bootParams.get("scrollSensitivity");
+const bootScrollOnUserInput = bootParams.get("scrollOnUserInput");
 
 const renderer = await JustermRenderer.create({
   canvasSelector: "#term",
@@ -1337,6 +1338,7 @@ term = new Terminal(source, renderer, {
   // Local wheel scroll → move the demo backend's viewport and re-render. Clamped
   // by the widget already; this just applies the requested offset.
   ...(bootScrollSensitivity === null ? {} : { scroll: { scrollSensitivity: Number(bootScrollSensitivity) } }),
+  ...(bootScrollOnUserInput === null ? {} : { scrollOnUserInput: bootScrollOnUserInput !== "0" }),
   onScroll: (offset) => {
     console.log(`[scroll] → displayOffset ${offset}`); // observable signal (e2e/live proxy)
     // The REQUEST is logged above; applying it is what `__deferScrollEcho` can postpone (#913).
@@ -1861,6 +1863,7 @@ declare global {
     __seedRows?: (n: number) => { rows: number; scrollbackLen: number };
     /** #959: the widget's live wheel-sensitivity setter, as a settings page would call it. */
     __setScrollOptions?: (opts: { scrollSensitivity?: number; fastScrollSensitivity?: number }) => void;
+    __setScrollOnUserInput?: (enabled: boolean) => void;
     __setDpr?: (dpr: number) => void;
     __setLineHeight?: (lh: number) => void;
     /** #901: a consumer key policy the e2e installs; the demo's `beforeKey` asks it last. */
@@ -4473,6 +4476,7 @@ window.__output = (on) => {
  * (`docs/map/territory/browser-proof-harness.md`).
  */
 window.__setScrollOptions = (opts) => term?.setScrollOptions(opts);
+window.__setScrollOnUserInput = (enabled) => term?.setScrollOnUserInput(enabled);
 
 window.__seedRows = (n: number): { rows: number; scrollbackLen: number } => {
   seeding = true;

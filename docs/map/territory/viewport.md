@@ -85,11 +85,11 @@ sibling callback.**
   - **A buffer switch drops the remainder** (`Terminal.track` calls `WheelScroller.reset`) — ours, not
     xterm.js's, whose `MouseService.reset()` runs only on a terminal reset
     (`src/browser/CoreBrowserTerminal.ts:1109` @ `699f553`).
-- **Wheel sensitivity is the one option a mounted `Terminal` changes** (#959): `setScrollOptions`.
-  The scroller is built in the constructor (one `readonly` instance for the widget's life, so no
-  before-mount state); the setter is named per option group because no other option can change at
-  runtime; a field left out keeps its value, and the carried remainder survives (xterm's
-  `_wheelPartialScroll` is cleared only by `reset()`). That last call is the **maintainer's
+- **Two options change on a mounted `Terminal`**: wheel sensitivity (#959, `setScrollOptions`) and
+  the input snap (#1114, `setScrollOnUserInput`); each setter is named per option group. The
+  scroller is built in the constructor (one `readonly` instance for the widget's life, so no
+  before-mount state); a field left out of `setScrollOptions` keeps its value, and the carried
+  remainder survives (xterm's `_wheelPartialScroll` is cleared only by `reset()`). That last call is the **maintainer's
   (2026-09-22)**, chosen over "a field left out resets to the constructor default".
 - **The scrollbar is a DOM overlay the consumer mounts** (`Scrollbar`, #112): the GPU canvas has no
   native overflow bar, so like xterm.js's VS Code scrollable element the track is
@@ -110,7 +110,10 @@ sibling callback.**
   `scrollsToBottomOnInput` reads only `displayOffset` — not `altScreen`, because core already zeroes
   the offset on alt entry and a second copy would be weaker — and `isUserInput` counts a key,
   committed IME text, a paste and an IME-swallowed keydown, bare modifiers excluded on both key paths.
-  A non-finite offset snaps (the request is the constant `0`). `onWheel`'s application report and
+  A non-finite offset snaps (the request is the constant `0`). `TerminalOptions.scrollOnUserInput`
+  (default `true`; `Terminal.setScrollOnUserInput` on a live widget, #1114) is the predicate's third
+  input and turns the snap off; the selection drop before it stays unconditional, as in both
+  references. PuTTY's default for the same switch is off. `onWheel`'s application report and
   alt-screen cursor keys go straight to `TerminalOptions.input`, past the wrapper; unreachable for the
   snap since an alt screen is always at offset 0.
 - **The widget's offset is a mirror, deduplicated optimistically.** `Terminal.displayOffset` is
@@ -148,7 +151,8 @@ producer step; finite sensitivities are not validated (Known holes).
   `dragTrackRatio`, `dragToDisplayOffset`, `thumbState`, `thumbBackground`, `startsThumbDrag`,
   `dragStillHeld`, `SCROLLBAR_ATTRIBUTE`
 - `justerm-web/src/terminal.ts` — `Terminal.track`, `Terminal.onWheel`, `Terminal.onUserInput`,
-  `Terminal.scrollOnUserInput`, `Terminal.setScrollOptions`
+  `Terminal.scrollOnUserInput`, `Terminal.setScrollOptions`, `Terminal.setScrollOnUserInput`,
+  `TerminalOptions.scrollOnUserInput`
 - `justerm-web/src/input.ts` — `isUserInput`, `InputScrollSignal`
 
 ## Reference behaviour
@@ -156,7 +160,7 @@ producer step; finite sensitivities are not validated (Known holes).
 - [Output while scrolled up, and a setting that returns the view](../../agents/reference-facts.md#output-while-scrolled-up-and-a-setting-that-returns-the-view-1112-verified-2026-12-15)
   — xterm's `scrollTtyOutput` (#1112); PuTTY's `scroll_on_disp` sites are cited on #1112.
 - [Scroll-on-user-input — both references snap](../../agents/reference-facts.md#scroll-on-user-input--both-references-snap-and-xtermjs-does-it-at-two-sites-913-verified-2026-09-16)
-  — the input snap (#913).
+  — the input snap (#913), and its opt-out with PuTTY's `ScrollOnKey` (#1114).
 - [What a scrollbar drag reads on every move](../../agents/reference-facts.md#what-a-scrollbar-drag-reads-on-every-move--1-comparable-reference-and-it-reads-nothing-814-verified-2026-08-25)
   — VS Code's snapshot-plus-delta drag; ours stays absolute-position and goes inert while hidden.
 - [A scrollbar lane — an overlay track](../../agents/reference-facts.md#a-scrollbar-lane--an-overlay-track-and-a-fit-that-leaves-its-width-free-1029-verified-2026-09-30)

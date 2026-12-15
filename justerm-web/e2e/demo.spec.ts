@@ -404,22 +404,23 @@ test("asymmetric spanning selection (row → documentElement) still clamps (#217
 // DOM-state. These lock the live-MCP proof as regression gates (the DECISIONS are also
 // unit-tested; this is the real DOM glue the node suite can't run). A wheel is dispatched
 // as a LINE-mode WheelEvent (one physical notch) for determinism.
+const wheelNotch = (page: Page, deltaY: number) =>
+  page.evaluate((dy) => {
+    const c = document.querySelector("#term") as HTMLElement;
+    const r = c.getBoundingClientRect();
+    c.dispatchEvent(
+      new WheelEvent("wheel", {
+        deltaY: dy,
+        deltaMode: 1, // LINE
+        bubbles: true,
+        cancelable: true,
+        clientX: r.left + 50,
+        clientY: r.top + 50,
+      }),
+    );
+  }, deltaY);
+
 test.describe("S16 input + wheel + focus wiring (#133)", () => {
-  const wheelNotch = (page: import("@playwright/test").Page, deltaY: number) =>
-    page.evaluate((dy) => {
-      const c = document.querySelector("#term") as HTMLElement;
-      const r = c.getBoundingClientRect();
-      c.dispatchEvent(
-        new WheelEvent("wheel", {
-          deltaY: dy,
-          deltaMode: 1, // LINE
-          bubbles: true,
-          cancelable: true,
-          clientX: r.left + 50,
-          clientY: r.top + 50,
-        }),
-      );
-    }, deltaY);
   // The scrollbar thumb's `top` (%) is the scroll DOM-state; the track is a body-level
   // absolute div with a right edge and a thumb child.
   const thumbTop = (page: import("@playwright/test").Page) =>
@@ -524,6 +525,33 @@ test.describe("S16 input + wheel + focus wiring (#133)", () => {
     // above is the modifier's doing and not a dead console listener.
     await page.keyboard.press("b");
     await expect.poll(() => scrolls).toContain(0);
+  });
+
+  test("setScrollOnUserInput turns the input snap off and on for a mounted widget (#1114)", async ({
+    page,
+  }) => {
+    const scrolls: number[] = [];
+    const keys: string[] = [];
+    page.on("console", (m) => {
+      const n = m.text().match(/\[scroll\] → displayOffset (\d+)/);
+      if (n) scrolls.push(Number(n[1]));
+      if (m.text().startsWith("[input] key")) keys.push(m.text());
+    });
+    await page.evaluate(() => window.__seedRows!(150));
+    await page.locator("#term").click({ position: { x: 50, y: 50 } });
+    await wheelNotch(page, -6);
+    await expect.poll(() => scrolls.at(-1) ?? 0).toBeGreaterThan(0);
+    scrolls.length = 0;
+
+    await page.evaluate(() => window.__setScrollOnUserInput!(false));
+    await page.keyboard.press("a");
+    await expect.poll(() => keys.some((l) => l.includes('"char":"a"'))).toBe(true);
+    await page.waitForTimeout(250);
+    expect(scrolls).toEqual([]);
+
+    await page.evaluate(() => window.__setScrollOnUserInput!(true));
+    await page.keyboard.press("b");
+    await expect.poll(() => scrolls).toEqual([0]);
   });
 
   test("wheel scrolls scrollback (normal buffer): thumb moves up, offset climbs", async ({
@@ -678,6 +706,42 @@ test.describe("S16 input + wheel + focus wiring (#133)", () => {
     const c = scrolls.at(-1)!; // offset 7 (Alt = 5×)
     expect(b - a).toBe(1); // a normal notch = 1 line
     expect(c - b).toBe(5); // Alt = fastScrollSensitivity (5) lines
+  });
+});
+
+test.describe("scrollOnUserInput: false given at create (#1114)", () => {
+  test.use({ bootUrl: "/?scrollOnUserInput=0" });
+
+  test("typing while scrolled up keeps the view and still drops the selection", async ({ page }) => {
+    const scrolls: number[] = [];
+    const keys: string[] = [];
+    const sel: string[] = [];
+    page.on("console", (m) => {
+      const t = m.text();
+      const n = t.match(/\[scroll\] → displayOffset (\d+)/);
+      if (n) scrolls.push(Number(n[1]));
+      if (t.startsWith("[input] key")) keys.push(t);
+      if (t.startsWith("[sel]")) sel.push(t);
+    });
+    await page.evaluate(() => window.__seedRows!(150));
+    await page.locator("#term").click({ position: { x: 50, y: 50 } });
+    await wheelNotch(page, -6);
+    await expect.poll(() => scrolls.at(-1) ?? 0).toBeGreaterThan(0);
+
+    const box = (await page.locator("#term").boundingBox())!;
+    await page.mouse.move(box.x + 30, box.y + 30);
+    await page.mouse.down();
+    await page.mouse.move(box.x + 200, box.y + 30, { steps: 4 });
+    await page.mouse.up();
+    await expect.poll(() => sel.some((l) => l.startsWith("[sel] begin"))).toBe(true);
+    scrolls.length = 0;
+    sel.length = 0;
+
+    await page.keyboard.press("a");
+    await expect.poll(() => sel).toEqual(["[sel] clear"]);
+    await expect.poll(() => keys.some((l) => l.includes('"char":"a"'))).toBe(true);
+    await page.waitForTimeout(250);
+    expect(scrolls).toEqual([]);
   });
 });
 

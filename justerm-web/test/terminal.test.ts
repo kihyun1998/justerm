@@ -631,6 +631,23 @@ describe("scrollsToBottomOnInput", () => {
     expect(isUserInput({ kind: "imeKey", key: "Shift" })).toBe(false);
     expect(isUserInput({ kind: "focus", focused: true })).toBe(false);
   });
+
+  it("does not snap for any input when scrollOnUserInput is off", () => {
+    const enter: Intent = { kind: "key", event: { key: { type: "enter" }, mods: 0, action: "press" } };
+    expect(scrollsToBottomOnInput(key("a"), 5, false)).toBe(false);
+    expect(scrollsToBottomOnInput(enter, 5, false)).toBe(false);
+    expect(scrollsToBottomOnInput({ kind: "text", text: "가" }, 5, false)).toBe(false);
+    expect(scrollsToBottomOnInput({ kind: "paste", text: "ls\n" }, 5, false)).toBe(false);
+    expect(scrollsToBottomOnInput({ kind: "imeKey", key: "ㅎ" }, 5, false)).toBe(false);
+    expect(scrollsToBottomOnInput(key("a"), NaN, false)).toBe(false);
+  });
+
+  it("snaps as it does by default when scrollOnUserInput is on", () => {
+    expect(scrollsToBottomOnInput(key("a"), 5, true)).toBe(true);
+    expect(scrollsToBottomOnInput({ kind: "imeKey", key: "ㅎ" }, 5, true)).toBe(true);
+    expect(scrollsToBottomOnInput(key("a"), 0, true)).toBe(false);
+    expect(scrollsToBottomOnInput(key("Shift"), 5, true)).toBe(false);
+  });
 });
 
 // #972: the consumer's suggestion, drawn by the renderer after the engine cursor.

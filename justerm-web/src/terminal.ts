@@ -137,11 +137,18 @@ export interface TerminalOptions {
    * from the bottom). Three producers funnel to the SAME callback for one coherent
    * request: the wheel (normal buffer, no app tracking), the consumer's scrollbar
    * drag, and user input arriving while the view is scrolled up,
-   * which always asks for `0`. Omit to disable local scrolling **and the input
-   * snap with it**. The backend applies it → a frame. */
+   * which always asks for `0` and is turned off by {@link scrollOnUserInput}. Omit to disable
+   * local scrolling **and the input snap with it**. The backend applies it → a frame. */
   onScroll?(displayOffset: number): void;
   /** Wheel scroll tuning (xterm `scrollSensitivity`). */
   scroll?: ScrollOptions;
+  /**
+   * Whether user input returns a scrolled-up view to the bottom, through {@link onScroll} with `0`
+   * (xterm.js's `scrollOnUserInput`). Default `true`. `false` leaves the view where it is, PuTTY's
+   * *Reset scrollback on keypress* turned off; typing still drops the selection either way.
+   * Change it on a live widget with {@link Terminal.setScrollOnUserInput}.
+   */
+  scrollOnUserInput?: boolean;
   /** Fire-and-forget consumer notifications — title/bell/cwd and an
    * application's `OSC 9` / `OSC 777` notification. The widget
    * subscribes the source's {@link import("./types").FrameSource.subscribeEvents}
@@ -182,6 +189,7 @@ export class Terminal {
   /** Wheel → line delta (stateful: carries trackpad sub-line remainders). Shared
    * by the app-report and local-scroll paths. */
   private readonly scroller: WheelScroller;
+  private snapOnInput: boolean;
   /** Latest frame state the wheel router reads (a frame may omit any of them). */
   private mask = 0;
   private displayOffset = 0;
@@ -250,6 +258,7 @@ export class Terminal {
     private readonly options?: TerminalOptions,
   ) {
     this.scroller = new WheelScroller(options?.scroll);
+    this.snapOnInput = options?.scrollOnUserInput ?? true;
   }
 
   /** Change the wheel sensitivities ({@link TerminalOptions.scroll}) from the next wheel event
@@ -258,6 +267,13 @@ export class Terminal {
    * {@link Terminal.dispose} it has nothing left to affect. */
   setScrollOptions(opts: ScrollOptions): void {
     this.scroller.setOptions(opts);
+  }
+
+  /** Change {@link TerminalOptions.scrollOnUserInput} from the next input on, without rebuilding
+   * the widget. Callable before {@link Terminal.mount}; after {@link Terminal.dispose} it has
+   * nothing left to affect. */
+  setScrollOnUserInput(enabled: boolean): void {
+    this.snapOnInput = enabled;
   }
 
   /**
@@ -383,7 +399,7 @@ export class Terminal {
     if (!isUserInput(signal)) return;
     // Unconditional — see {@link isUserInput}. `clear` is optional on the port.
     o.selection?.clear?.();
-    if (!o.onScroll || !scrollsToBottomOnInput(signal, this.displayOffset)) return;
+    if (!o.onScroll || !scrollsToBottomOnInput(signal, this.displayOffset, this.snapOnInput)) return;
     // Optimistic, ahead of the echo, as the wheel's scroll case is.
     this.displayOffset = 0;
     o.onScroll(0);

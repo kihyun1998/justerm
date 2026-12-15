@@ -180,9 +180,15 @@ export function routeWheel(
  * vetoed by `TerminalOptions.beforeKey` never becomes an {@link Intent}, so it cannot reach
  * here as one.
  *
- * `displayOffset` is the only state this reads; a non-finite one snaps. Why:
+ * `displayOffset` is the only state this reads; a non-finite one snaps. `scrollOnUserInput` is
+ * {@link import("./terminal").TerminalOptions.scrollOnUserInput}: `false` refuses every input,
+ * and leaving it out means `true`. Why:
  * [`docs/map/territory/viewport.md`](https://github.com/kihyun1998/justerm/blob/master/docs/map/territory/viewport.md).
  */
-export function scrollsToBottomOnInput(signal: InputScrollSignal, displayOffset: number): boolean {
-  return isUserInput(signal) && displayOffset !== 0;
+export function scrollsToBottomOnInput(
+  signal: InputScrollSignal,
+  displayOffset: number,
+  scrollOnUserInput = true,
+): boolean {
+  return scrollOnUserInput && isUserInput(signal) && displayOffset !== 0;
 }
