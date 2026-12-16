@@ -105,8 +105,11 @@ sibling callback.**
   `ThumbState` (#926). The ruler marks on the same track are [decoration](decoration.md)'s.
 - **User input asks for the live edge, and the widget decides that** (#913). `Terminal.onUserInput`
   wraps the consumer's sink (`userInputSink`), so it sees only what survived the IME gate and
-  `beforeKey`, and fires before the intent is forwarded, as xterm.js fires its scroll request before
-  `onData` (`src/common/services/CoreService.ts:82-94` @ `699f553`). The predicate
+  `beforeKey` and was sent as an intent: a key `leftToBrowser` leaves to the browser sends none
+  (Shift+Insert and Ctrl+Insert, #1068; Cmd+<letter> on macOS, #1117), so a copy chord neither
+  drops the selection nor snaps the view, while a paste chord does both, through its `paste` intent
+  (the snap as `scrollOnUserInput` allows). It fires before the intent is forwarded, as xterm.js
+  fires its scroll request before `onData` (`src/common/services/CoreService.ts:82-94` @ `699f553`). The predicate
   `scrollsToBottomOnInput` reads only `displayOffset` — not `altScreen`, because core already zeroes
   the offset on alt entry and a second copy would be weaker — and `isUserInput` counts a key,
   committed IME text, a paste and an IME-swallowed keydown, bare modifiers excluded on both key paths.
