@@ -3858,3 +3858,34 @@ xterm counts arriving data, not what it does to the screen. justerm counts the s
 `Engine::feed` (the maintainer's call on #1112, over the issue body's screen-changing set). `feed`
 is the read, so the return lands within it. justerm's default is the other one (stay), xterm.js's
 and alacritty's per #3; `DECSET ?1010` is not implemented.
+
+## Cmd chords on macOS — xterm.js leaves them to the browser, and how a Mac is recognised (#1117, verified 2026-12-16)
+
+| Fact | Reference | Site |
+|---|---|---|
+| In the legacy path's `default:` arm (every non-named key), each branch that sets `result.key` needs `!ev.metaKey` (`:314`, `:333`, `:365`) or Ctrl+Shift (`:369`). So **a key pressed with Meta and without Ctrl gets no `result.key` on every platform**, Shift or Alt held or not; the Ctrl+Shift `-`/`2`/`6` keys aside | xterm.js | `src/common/input/Keyboard.ts:312-376` @ `699f553` |
+| The Mac branch only adds Cmd+A: with Cmd and no Shift, Ctrl or Alt, `keyCode === 65` gets `SELECT_ALL`, and nothing else gets a result there | xterm.js | `src/common/input/Keyboard.ts:361-364` @ `699f553` |
+| With no `result.key`, `_keyDown` returns `true` before its own `preventDefault`, so the browser's default runs | xterm.js | `src/browser/CoreBrowserTerminal.ts:893-895` vs `:928-929` @ `699f553` |
+| In kitty keyboard mode Cmd is encoded as SUPER, with no Mac branch | xterm.js | `src/common/input/KittyKeyboard.ts:212` @ `699f553` |
+| A Mac is `navigator.platform` in `['Macintosh', 'MacIntel', 'MacPPC', 'Mac68K']` | xterm.js | `src/common/Platform.ts:50` @ `699f553` |
+
+**Read, not in the corpus** (WebKit is not in `thegraph.md` § References, so `cite.mjs` cannot check
+it): on macOS `NavigatorBase::platform()` returns the literal `"MacIntel"`, read from no CPU value, so
+Apple Silicon reports it too; iOS-family builds return `PAL::deviceName()` instead
+(`Source/WebCore/page/NavigatorBase.cpp:107-108`, and `:105-106` for iOS, @ WebKit
+`4dd6b7c65831e76c99f017ea22a6c659e5f0fc2c`). What `PAL::deviceName()` returns on an iPad in its
+desktop-class mode was not read.
+
+**Measured, not read** (headless shell 1228 / Chromium 149.0.7827.55, macOS, Playwright 1.61.1, the
+demo, no `beforeKey` claim, the #1117 e2e): with the keydown left alone, `Meta+V` fires `paste` once
+and `Meta+C` fires `copy` once; with it cancelled (the code before #1117), neither fires and both
+arrive as `Char` keys with Super. `Meta+Shift+K` is a key with Shift and Super either way. WebKit is
+unmeasured.
+
+**Where justerm is narrower, and who decided it.** justerm leaves to the browser only a key that
+produces a letter with Cmd alone, and only on macOS; xterm.js's legacy path leaves every key held with
+Meta and without Ctrl, on every platform. The maintainer kept the narrower scope (2026-12-16): off
+macOS there is no Meta+V paste binding to gain (Blink binds the Ctrl chords there, #901's section), and
+widening would only take Super away from applications. In kitty mode justerm leaves the same keys,
+where xterm.js encodes them. The issue's first reading — that xterm.js leaves Cmd-only keys on a Mac —
+was drawn from `:361` alone, a correct citation with a wrong conclusion (rule 3).

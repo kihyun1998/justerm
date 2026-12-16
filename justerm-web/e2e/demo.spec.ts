@@ -853,6 +853,15 @@ test.describe("a consumer claims a key before Terminal encodes it (#901)", () =>
     return lines;
   };
 
+  const countCopies = async (page: Page): Promise<() => Promise<number>> => {
+    await page.evaluate(() => {
+      const d = document.body.dataset;
+      d.copies = "0";
+      document.addEventListener("copy", () => (d.copies = String(Number(d.copies) + 1)));
+    });
+    return async () => Number(await page.evaluate(() => document.body.dataset.copies));
+  };
+
   test("the demo's search chord opens search and never reaches the shell", async ({ page }) => {
     const intents = recordInput(page);
     await page.locator("#term").click({ position: { x: 50, y: 50 } });
@@ -906,11 +915,7 @@ test.describe("a consumer claims a key before Terminal encodes it (#901)", () =>
   }) => {
     const intents = recordInput(page);
     await page.locator("#term").click({ position: { x: 50, y: 50 } });
-    await page.evaluate(() => {
-      const d = document.body.dataset;
-      d.copies = "0";
-      document.addEventListener("copy", () => (d.copies = String(Number(d.copies) + 1)));
-    });
+    const copies = await countCopies(page);
     const insertKeys = () => intents.filter((l) => l.includes('"type":"insert"'));
 
     // Control: bare Insert still becomes a key intent, so the silence below is the chord, not dead capture.
@@ -923,7 +928,7 @@ test.describe("a consumer claims a key before Terminal encodes it (#901)", () =>
     await expect.poll(() => intents.filter((l) => l.includes('"char":"a"')).length).toBe(1);
     expect(insertKeys()).toHaveLength(1);
     expect(intents.filter((l) => l.includes("[input] paste"))).toHaveLength(1);
-    expect(await page.evaluate(() => document.body.dataset.copies)).toBe("1");
+    expect(await copies()).toBe(1);
 
     // A consumer's claim is still asked first: a claimed, cancelled Shift+Insert pastes nothing.
     intents.length = 0;
@@ -938,6 +943,36 @@ test.describe("a consumer claims a key before Terminal encodes it (#901)", () =>
     await page.keyboard.press("a");
     await expect.poll(() => intents.filter((l) => l.includes('"char":"a"')).length).toBe(1);
     expect(intents.filter((l) => l.includes("[input] paste") || l.includes('"type":"insert"'))).toEqual([]);
+  });
+
+  // #1117 — on macOS Cmd+V and Cmd+C paste and copy only through the default their keydown triggers,
+  // so with no claim the widget must leave a Cmd+<letter> alone; elsewhere the same chord is Super.
+  test("Cmd+V pastes and Cmd+C fires the browser's copy event on macOS with no claim; elsewhere they are Super keys", async ({
+    page,
+  }) => {
+    const intents = recordInput(page);
+    await page.locator("#term").click({ position: { x: 50, y: 50 } });
+    const copies = await countCopies(page);
+    const mac = process.platform === "darwin";
+    const superKeys = () => intents.filter((l) => /\[input\] key \{"type":"char","char":"[vVcC]"\} mods=8$/.test(l));
+
+    // Control: Cmd with Shift is still a key, so the silence below is the chord, not dead capture.
+    await page.keyboard.press("Meta+Shift+K");
+    await expect.poll(() => intents.filter((l) => /"char":"[kK]"\} mods=9$/.test(l)).length).toBe(1);
+
+    await page.keyboard.press("Meta+V");
+    await page.keyboard.press("Meta+C");
+    await page.keyboard.press("a"); // a marker intent: everything the chords caused lands before it
+    await expect.poll(() => intents.filter((l) => l.includes('"char":"a"')).length).toBe(1);
+    if (mac) {
+      expect(superKeys()).toEqual([]);
+      expect(intents.filter((l) => l.includes("[input] paste"))).toHaveLength(1);
+      expect(await copies()).toBe(1);
+    } else {
+      expect(superKeys()).toHaveLength(2);
+      expect(intents.filter((l) => l.includes("[input] paste"))).toEqual([]);
+      expect(await copies()).toBe(0);
+    }
   });
 
   test("a composition key is never offered to the consumer, and a claimed Enter is asked only after the commit went out", async ({

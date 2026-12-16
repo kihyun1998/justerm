@@ -148,12 +148,27 @@ From the source and the dated calls below.
   `isSystemClipboardChord` is asked after `beforeKey`, so a consumer can still claim either chord, and
   Shift+Insert's paste goes through the existing `paste` listener. xterm.js does the same
   (`Keyboard.ts` `case 45`) with a wider predicate — Shift or Ctrl, whatever else is held; here it is
-  exactly one of the two with no Alt or Meta. No platform branch, as at xterm.js. **The widget leaves
+  exactly one of the two with no Alt or Meta. No platform branch for these two, as at xterm.js. **The widget leaves
   the `copy` event alone — copying is the consumer's.** xterm.js answers it with
   `clipboardData.setData(selectionText)`, which needs the text synchronously during dispatch; here
   `Terminal` holds no `SelectionPort`, `SelectionPort.text()` is async, and the widget holds no
   clipboard. So with nothing listening Ctrl+Insert copies nothing — it simply no longer sends
   `ESC [ 2 ; 5 ~`. The maintainer's call (2026-10-15), made against a widget copy hook.
+- **On macOS, a key that produces a letter with Cmd alone is left to the browser** (#1117). This is
+  the one platform branch in key capture, and it reverses #1068's "no platform branch" for Cmd: on
+  macOS the paste and copy chords are Cmd+V and Cmd+C, and Blink binds no Ctrl paste chord there, so
+  encoding Cmd+V as Super and cancelling it left a consumer with no paste unless it claimed the chord
+  in `beforeKey`. The predicate is `leftToBrowser(ev, mac)`: Cmd with no Shift, Ctrl or Alt, and a
+  `key` that is one Unicode letter (`\p{L}`, so a Cyrillic or accented layout's Cmd+V is caught too).
+  `captureInput` reads `mac` once from `navigator.platform` (`"Mac…"`), the property xterm.js reads,
+  and the one WebKit — a Tauri consumer's macOS engine — hard-codes to `"MacIntel"`. It holds
+  **whatever the kitty keyboard mode**; xterm.js encodes Cmd as SUPER there, and the maintainer chose
+  against that (2026-12-16) because an application turning the mode on is invisible to the user and
+  paste would stop working. An application that wants Super+<letter> on macOS gets it only through
+  the consumer's `beforeKey` claim. **xterm.js's legacy path is wider**: every key held with Meta and
+  without Ctrl gets no encoding on every platform, and its Mac branch only adds Cmd+A's select-all.
+  The maintainer kept the narrower scope (2026-12-16): off macOS there is no Meta+V paste binding to
+  gain, and widening would only take Super away from applications.
 - **The widget owns the pointer, and the route is decided at the press** (#902). `PointerRouter` sends
   a press to the application when the mask's DOWN bit is set and Shift is not held (`pressGoesToApp`),
   and otherwise to `TerminalOptions.selection`, the consumer's selection controller handed over (and,
@@ -227,7 +242,7 @@ From the source and the dated calls below.
   `mouse_encoding.rs` · `mouse_mode.rs` · `keypad.rs` · `win32_input.rs`
 - `justerm-web/src/input.ts` — `Intent`, `InputSink`, `KeyEvent`, `MouseEvent`, `CellGeometry`,
   `geometryViolations`, `checkGeometry`, `clampTo`, `mouseFromDom`, `wheelMouseFromDom`, `keyFromDom`,
-  `isSystemClipboardChord`, `CaptureOptions`, `captureInput`, `isUserInput`, `MouseEvents`,
+  `isSystemClipboardChord`, `leftToBrowser`, `CaptureOptions`, `captureInput`, `isUserInput`, `MouseEvents`,
   `ModifiedKeys`, `Mod`
 - `justerm-web/src/pointer.ts` — `PointerRouter` (`down`, `move`, `hover`, `up`), `pressGoesToApp`,
   `LocalPointer`, `PointerRouterDeps`
@@ -249,6 +264,8 @@ In `docs/agents/reference-facts.md` — linked, never restated.
   (#1036)
 - [A consumer's veto over a key](../../agents/reference-facts.md#a-consumers-veto-over-a-key--where-it-sits-against-the-ime-and-who-owns-the-default-it-leaves-901-verified-2026-09-15)
   — where `beforeKey` sits against the IME and who owns the default it leaves (#901)
+- [Cmd chords on macOS](../../agents/reference-facts.md#cmd-chords-on-macos--xtermjs-leaves-them-to-the-browser-and-how-a-mac-is-recognised-1117-verified-2026-12-16)
+  — xterm.js leaves them to the browser, and how a Mac is recognised (#1117)
 - [Who bounds a pointer coordinate](../../agents/reference-facts.md#who-bounds-a-pointer-coordinate--the-producer-not-the-engine-667-verified-2026-07-31)
   — the producer, not the engine (#667)
 
@@ -274,7 +291,8 @@ where a wrong byte is invisible until an application misbehaves.
 - [browser proof harness](browser-proof-harness.md) — `captureInput` is browser-only glue the unit
   suite cannot run (`environment: "node"`; its doc says "not unit-tested"), so which DOM default a key
   keeps or cancels — a `paste`, a `copy`, a composition — is proven only by `justerm-web/e2e/demo.spec.ts`
-  (#1068's Shift+Insert / Ctrl+Insert test is one).
+  (#1068's Shift+Insert / Ctrl+Insert test is one, #1117's Cmd+V / Cmd+C test another — its macOS
+  half runs only on a darwin runner, and CI's `web-e2e` job is Linux).
 - [frame](frame.md) — `mouse_events` (ADR-0016) and `modified_keys` (#941) are header values derived
   from the encoders' own tables; a change to what `encode_key` emits for a modified Enter / Tab /
   Backspace / Escape moves a header value and the `*.ignored.golden` rows of the mode writes.
@@ -300,6 +318,15 @@ where a wrong byte is invisible until an application misbehaves.
   keyboard's Insert as `key === "Insert"`, both chords are left to a default Blink's mac key table may
   not have, so they do nothing — before #1068 they reached the application as keys. A key log on a
   Mac with a PC keyboard settles it.
+- **Cmd with a digit or punctuation, or with Shift or Option, is still encoded as Super on macOS**
+  (#1117 kept the scope to Cmd alone with a letter). xterm.js's legacy path leaves all of them to the
+  browser, so Cmd+1, Cmd+= and Cmd+Shift+Z reach the page there and the application here. Unmeasured
+  whether a consumer misses one.
+- **Cmd+<letter> on macOS keeps its default in the hidden textarea** (#1117). Cmd+A selects, Cmd+Z
+  undoes and Cmd+X cuts the textarea's own content, which the widget clears once idle; whether undo
+  can bring committed IME text back is unmeasured.
+- **WebKit is unmeasured for #1117.** The e2e drives Chromium only; that Cmd+V fires `paste` on a
+  WebKit textarea whose keydown is left alone is neither run nor read.
 - **No same-cell motion dedup** (#902 left it out, maintainer's call). All three references drop a
   repeated motion report, and core is stateless, so `?1003` repeats a cell at pointer rate. The key is
   unresolved: a cell key drops the sub-cell motion `?1016` exists to carry, a pixel key duplicates cell

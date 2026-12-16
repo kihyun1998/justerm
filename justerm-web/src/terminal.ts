@@ -90,16 +90,21 @@ export interface TerminalOptions {
    * A key that finalizes a composition has already committed its text when this is asked, as with
    * Enter.
    *
-   * **A claimed key keeps its browser default, and cancelling it is yours.** An un-cancelled
-   * `Ctrl+V` / `Ctrl+Shift+V` goes on to fire `paste` on the input textarea, which the widget sends
-   * as a paste intent. Call `ev.preventDefault()` here for any chord whose default you replace.
+   * **A claimed key keeps its browser default, and cancelling it is yours.** An un-cancelled paste
+   * chord goes on to fire `paste` on the input textarea, which the widget sends as a paste intent:
+   * `Ctrl+V` / `Ctrl+Shift+V` off macOS, `Cmd+V` on macOS, where the browser binds no Ctrl paste
+   * chord. Call `ev.preventDefault()` here for any chord whose default you replace.
    *
-   * **Shift+Insert and Ctrl+Insert are never encoded** — on Windows and Linux they are the system
-   * paste and copy. A key let through leaves its default to the browser: Shift+Insert's `paste`
-   * becomes a paste intent like `Ctrl+V`'s, and Ctrl+Insert's `copy` event bubbles up from the input
-   * textarea unanswered. **Answering `copy` is yours**: the widget holds no clipboard, and the
-   * selection text is async while `clipboardData` can only be set during dispatch, so cancel the
-   * event and write the selection with `navigator.clipboard.writeText` instead.
+   * **Some keys are never encoded, so their default runs.** Shift+Insert and Ctrl+Insert, the system
+   * paste and copy on Windows and Linux. On macOS, every key that produces a letter with Cmd and no
+   * other modifier — `Cmd+V`, `Cmd+C` and the other Cmd shortcuts — whatever keyboard protocol the
+   * application turned on; with Shift, Ctrl or Alt also held it is encoded with Super. An application
+   * that wants Super with a bare letter on macOS gets it only if you claim the key here and send it
+   * yourself. A key let through leaves its default to the browser: a paste chord's `paste` becomes a
+   * paste intent, and a copy chord's `copy` event bubbles up from the input textarea unanswered.
+   * **Answering `copy` is yours**: the widget holds no clipboard, and the selection text is async
+   * while `clipboardData` can only be set during dispatch, so cancel the event and write the
+   * selection with `navigator.clipboard.writeText` instead.
    *
    * **It cannot stop all input.** An IME commit is a text intent, not a key, so returning `false` for
    * everything still lets composed text through; drop intents at {@link input} for that.

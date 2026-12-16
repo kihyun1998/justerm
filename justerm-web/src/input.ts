@@ -371,6 +371,22 @@ export function isSystemClipboardChord(ev: KeyboardEventLike): boolean {
   return ev.shiftKey !== ev.ctrlKey;
 }
 
+/**
+ * Whether {@link captureInput} leaves this keydown to the browser — no intent, no `preventDefault` —
+ * so the browser's own action for it runs. That is Shift+Insert and Ctrl+Insert on every platform
+ * ({@link isSystemClipboardChord}), and on macOS (`mac`) any key that produces a letter with Cmd
+ * and no other modifier: Cmd+V pastes, Cmd+C copies, and the rest are the browser's or the app's
+ * shortcuts (#1117). Off macOS the same chord is Super, a key the application can bind.
+ */
+export function leftToBrowser(ev: KeyboardEventLike, mac: boolean): boolean {
+  return isSystemClipboardChord(ev) || (mac && isCommandLetter(ev));
+}
+
+function isCommandLetter(ev: KeyboardEventLike): boolean {
+  if (!ev.metaKey || ev.shiftKey || ev.ctrlKey || ev.altKey) return false;
+  return /^\p{L}$/u.test(ev.key);
+}
+
 export interface CaptureOptions {
   /**
    * Current canvas origin + cell size (read per event — it changes on resize).
@@ -396,7 +412,8 @@ export interface CaptureOptions {
    * it returns `false` the key is left alone — no intent, no `preventDefault` — so
    * an IME can own it (a `keyCode` 229 composition key, or a key that finalizes a
    * composition). Return `true` (the default when absent) to send it as a key —
-   * except Shift+Insert and Ctrl+Insert, which are left to the browser's paste and copy.
+   * except Shift+Insert and Ctrl+Insert, and on macOS a key that produces a letter with Cmd
+   * alone, which are left to the browser's paste, copy and shortcuts.
    */
   beforeKey?(ev: KeyboardEvent): boolean;
 }
@@ -404,19 +421,21 @@ export interface CaptureOptions {
 /**
  * Attach DOM listeners to `target` that normalise events and push intents to
  * `sink`. Keys report unless {@link CaptureOptions.beforeKey} vetoes them, except
- * Shift+Insert and Ctrl+Insert, whose default the browser keeps so its paste and
- * copy fire; mouse/wheel report only when `mouseReporting()` (else the consumer
- * handles them locally). Returns a disposer.
+ * Shift+Insert and Ctrl+Insert, and — when `navigator.platform` names a Mac — any
+ * key that produces a letter with Cmd and no other modifier: the browser keeps
+ * their default, so its paste, copy and Cmd shortcuts run. Mouse/wheel report only
+ * when `mouseReporting()` (else the consumer handles them locally). Returns a disposer.
  *
  * Browser-only glue — not unit-tested; the per-event normalisation it calls
  * ({@link keyFromDom} / {@link mouseFromDom} / {@link wheelMouseFromDom} / the
- * Insert-chord test) is.
+ * test for which keys keep their default) is.
  */
 export function captureInput(target: HTMLElement, sink: InputSink, opts: CaptureOptions): () => void {
   const reporting = (): boolean => opts.mouseReporting?.() ?? false;
+  const mac = typeof navigator !== "undefined" && navigator.platform.startsWith("Mac");
   const onKey = (e: KeyboardEvent): void => {
     if (opts.beforeKey && !opts.beforeKey(e)) return; // an IME owns this key
-    if (isSystemClipboardChord(e)) return; // the browser pastes or copies (#1068)
+    if (leftToBrowser(e, mac)) return;
     e.preventDefault();
     sink.send({ kind: "key", event: keyFromDom(e) });
   };

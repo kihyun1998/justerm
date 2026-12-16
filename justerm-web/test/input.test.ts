@@ -3,6 +3,7 @@ import {
   geometryViolations,
   isSystemClipboardChord,
   keyFromDom,
+  leftToBrowser,
   Mod,
   mouseFromDom,
   resetGeometryWarnings,
@@ -356,5 +357,49 @@ describe("isSystemClipboardChord", () => {
   it("is about Insert alone", () => {
     expect(isSystemClipboardChord(key({ key: "Delete", shiftKey: true }))).toBe(false);
     expect(isSystemClipboardChord(key({ key: "c", ctrlKey: true }))).toBe(false);
+  });
+});
+
+// #1117 — on macOS, Cmd with no other modifier is the app-shortcut chord (Cmd+V pastes, Cmd+C copies),
+// so a keydown that produces a letter with Cmd alone is left to the browser. Off macOS the same chord is
+// Super, a key the application can bind.
+describe("leftToBrowser", () => {
+  const MAC = true;
+  const OTHER = false;
+
+  it("leaves Cmd+<letter> to the browser on macOS", () => {
+    for (const k of ["v", "c", "a", "q", "V", "м", "ä"]) {
+      expect(leftToBrowser(key({ key: k, metaKey: true }), MAC), k).toBe(true);
+    }
+  });
+
+  it("keeps Cmd+<letter> as a key off macOS", () => {
+    expect(leftToBrowser(key({ key: "v", metaKey: true }), OTHER)).toBe(false);
+    expect(leftToBrowser(key({ key: "c", metaKey: true }), OTHER)).toBe(false);
+  });
+
+  it("keeps Cmd with Shift, Ctrl or Alt as a key on macOS", () => {
+    expect(leftToBrowser(key({ key: "v", metaKey: true, shiftKey: true }), MAC)).toBe(false);
+    expect(leftToBrowser(key({ key: "v", metaKey: true, ctrlKey: true }), MAC)).toBe(false);
+    expect(leftToBrowser(key({ key: "v", metaKey: true, altKey: true }), MAC)).toBe(false);
+  });
+
+  it("keeps a Cmd key that is not a letter as a key on macOS", () => {
+    for (const k of ["1", ",", "=", "ArrowLeft", "Enter", "Backspace", "Meta", "F5"]) {
+      expect(leftToBrowser(key({ key: k, metaKey: true }), MAC), k).toBe(false);
+    }
+  });
+
+  it("keeps a letter without Cmd as a key on macOS", () => {
+    expect(leftToBrowser(key({ key: "v" }), MAC)).toBe(false);
+    expect(leftToBrowser(key({ key: "v", ctrlKey: true }), MAC)).toBe(false);
+  });
+
+  it("leaves Shift+Insert and Ctrl+Insert to the browser on every platform", () => {
+    for (const mac of [MAC, OTHER]) {
+      expect(leftToBrowser(key({ key: "Insert", shiftKey: true }), mac)).toBe(true);
+      expect(leftToBrowser(key({ key: "Insert", ctrlKey: true }), mac)).toBe(true);
+      expect(leftToBrowser(key({ key: "Insert" }), mac)).toBe(false);
+    }
   });
 });
