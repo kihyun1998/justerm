@@ -7,6 +7,7 @@ import {
   type CellGeometry,
   type InputScrollSignal,
   type InputSink,
+  type Intent,
   type NamedKey,
 } from "./input";
 import { PointerRouter, type LocalPointer } from "./pointer";
@@ -32,7 +33,7 @@ const EMPTY_PREEDIT = new Uint32Array(0);
 
 /**
  * Wrap an {@link InputSink} so the renderer tracks input before each intent forwards: a key or
- * committed IME text restarts the cursor blink, and a focus intent sets the renderer's focus
+ * text sent as typed restarts the cursor blink, and a focus intent sets the renderer's focus
  * state. Both renderer hooks are optional; other intents pass through.
  */
 export function rendererNotifyingSink(sink: InputSink, renderer: Renderer): InputSink {
@@ -69,8 +70,9 @@ export interface TerminalOptions {
    * `Scrollbar` mounted inside the element. */
   element?: HTMLElement;
   /** Where normalised input intents go — keys/paste/focus, pointer and wheel reports
-   * when the app tracks them, and cursor keys from a wheel on the alt screen. The
-   * backend feeds them to core's encoders. Required with `element`. */
+   * when the app tracks them, cursor keys from a wheel on the alt screen, and what you send
+   * with {@link Terminal.input}. The backend feeds them to core's encoders. Required with
+   * `element`. */
   input?: InputSink;
   /** Canvas origin + cell size, read per event (it changes on resize) — maps a
    * pointer event or wheel notch to cell coords. Required with `element`.
@@ -151,7 +153,8 @@ export interface TerminalOptions {
    * Whether user input returns a scrolled-up view to the bottom, through {@link onScroll} with `0`
    * (xterm.js's `scrollOnUserInput`). Default `true`. `false` leaves the view where it is, PuTTY's
    * *Reset scrollback on keypress* turned off; typing still drops the selection either way.
-   * Change it on a live widget with {@link Terminal.setScrollOnUserInput}.
+   * Input you send with {@link Terminal.input} follows it too. Change it on a live widget with
+   * {@link Terminal.setScrollOnUserInput}.
    */
   scrollOnUserInput?: boolean;
   /** Fire-and-forget consumer notifications — title/bell/cwd and an
@@ -256,6 +259,7 @@ export class Terminal {
   /** Latched by {@link Terminal.dispose}: the widget's lifecycle is one-shot, so this both
    * keeps the renderer from being disposed twice and refuses a re-mount. */
   private disposed = false;
+  private readonly userInput: InputSink | undefined;
 
   constructor(
     private readonly source: FrameSource,
@@ -264,6 +268,29 @@ export class Terminal {
   ) {
     this.scroller = new WheelScroller(options?.scroll);
     this.scrollOnUserInput = options?.scrollOnUserInput ?? true;
+    this.userInput = options?.input
+      ? rendererNotifyingSink(this.userInputSink(options.input, options), renderer)
+      : undefined;
+  }
+
+  /**
+   * Send `intent` to {@link TerminalOptions.input} with the local effects of input the widget
+   * captures: for a paste from your own menu (`{ kind: "paste", text }`) or a macro
+   * (`{ kind: "text", text }`). Input {@link isUserInput} counts drops the selection and, while
+   * {@link TerminalOptions.scrollOnUserInput} is on, returns a scrolled-up view to the bottom
+   * through {@link TerminalOptions.onScroll}; the renderer is told as {@link rendererNotifyingSink}
+   * says. Then the intent is sent. Sending to your transport directly skips all of that.
+   *
+   * A focus intent is not taken: the widget's focus follows its input textarea.
+   *
+   * Works before {@link Terminal.mount} and without {@link TerminalOptions.element}. Returns
+   * `false`, sending nothing, when no {@link TerminalOptions.input} was given and after
+   * {@link Terminal.dispose}.
+   */
+  input(intent: Exclude<Intent, { kind: "focus" }>): boolean {
+    if (this.disposed || !this.userInput) return false;
+    this.userInput.send(intent);
+    return true;
   }
 
   /** Change the wheel sensitivities ({@link TerminalOptions.scroll}) from the next wheel event
@@ -445,12 +472,9 @@ export class Terminal {
   private attach(o: TerminalOptions): void {
     // The DOM group is all-or-nothing: element requires input + getGeometry.
     const element = o.element;
-    const input = o.input;
+    const sink = this.userInput;
     const getGeometry = o.getGeometry;
-    if (!element || !input || !getGeometry) return;
-    // The snap wraps the consumer's sink; `onWheel`'s reports go straight to `o.input`, past it
-    // (docs/map/territory/viewport.md).
-    const sink = rendererNotifyingSink(this.userInputSink(input, o), this.renderer);
+    if (!element || !sink || !getGeometry) return;
     const ta = makeHiddenTextarea();
     element.appendChild(ta);
     this.textarea = ta;

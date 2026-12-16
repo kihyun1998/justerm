@@ -105,18 +105,26 @@ sibling callback.**
   `ThumbState` (#926). The ruler marks on the same track are [decoration](decoration.md)'s.
 - **User input asks for the live edge, and the widget decides that** (#913). `Terminal.onUserInput`
   wraps the consumer's sink (`userInputSink`), so it sees only what survived the IME gate and
-  `beforeKey` and was sent as an intent: a key `leftToBrowser` leaves to the browser sends none
-  (Shift+Insert and Ctrl+Insert, #1068; Cmd+<letter> on macOS, #1117), so a copy chord neither
-  drops the selection nor snaps the view, while a paste chord does both, through its `paste` intent
-  (the snap as `scrollOnUserInput` allows). It fires before the intent is forwarded, as xterm.js
-  fires its scroll request before `onData` (`src/common/services/CoreService.ts:82-94` @ `699f553`). The predicate
+  `beforeKey` and was sent as an intent, or what the consumer sent with `Terminal.input` (#1118): a
+  key `leftToBrowser` leaves to the browser sends none (Shift+Insert and Ctrl+Insert, #1068;
+  Cmd+<letter> on macOS, #1117), so a copy chord neither drops the selection nor snaps the view,
+  while a paste chord does both, through its `paste` intent (the snap as `scrollOnUserInput` allows).
+  It fires before the intent is forwarded, as xterm.js fires its scroll request before `onData` (`src/common/services/CoreService.ts:82-94` @ `699f553`). The predicate
   `scrollsToBottomOnInput` reads only `displayOffset` — not `altScreen`, because core already zeroes
   the offset on alt entry and a second copy would be weaker — and `isUserInput` counts a key,
-  committed IME text, a paste and an IME-swallowed keydown, bare modifiers excluded on both key paths.
+  text sent as typed, a paste and an IME-swallowed keydown, bare modifiers excluded on both key paths.
   A non-finite offset snaps (the request is the constant `0`). `TerminalOptions.scrollOnUserInput`
   (default `true`; `Terminal.setScrollOnUserInput` on a live widget, #1114) is the predicate's third
   input and turns the snap off; the selection drop before it stays unconditional, as in both
-  references. PuTTY's default for the same switch is off. `onWheel`'s application report and
+  references. PuTTY's default for the same switch is off.
+  The wrapped sink (`rendererNotifyingSink` over `userInputSink`) is built once, in the constructor,
+  so the captured input and `Terminal.input` share one chain and the rule has one copy (#1118). A
+  consumer's paste from its own menu or a macro sent straight to its transport skips the chain; sent
+  through `Terminal.input` it drops the selection and snaps as a typed paste does, xterm.js's shape
+  (its own `Terminal.input` raises the data event as user input, `src/common/CoreTerminal.ts:183-185` @
+  `699f553`). Its parameter excludes a focus intent, by the maintainer's call on #1118: focus is the
+  input textarea's ([widget lifecycle](widget-lifecycle.md), #912), and a focus sent from outside
+  would set the renderer's focus out of step with the DOM. `onWheel`'s application report and
   alt-screen cursor keys go straight to `TerminalOptions.input`, past the wrapper; unreachable for the
   snap since an alt screen is always at offset 0. At offset 0 the snap is a no-op by design, so every
   e2e of it (`scrolledUp` in `justerm-web/e2e/demo.spec.ts`) asserts the view really scrolled up
@@ -156,8 +164,8 @@ producer step; finite sensitivities are not validated (Known holes).
   `dragTrackRatio`, `dragToDisplayOffset`, `thumbState`, `thumbBackground`, `startsThumbDrag`,
   `dragStillHeld`, `SCROLLBAR_ATTRIBUTE`
 - `justerm-web/src/terminal.ts` — `Terminal.track`, `Terminal.onWheel`, `Terminal.onUserInput`,
-  `Terminal.userInputSink`, `Terminal.setScrollOptions`, `Terminal.setScrollOnUserInput`,
-  `TerminalOptions.scrollOnUserInput`
+  `Terminal.userInputSink`, `Terminal.input`, `Terminal.setScrollOptions`,
+  `Terminal.setScrollOnUserInput`, `TerminalOptions.scrollOnUserInput`
 - `justerm-web/src/input.ts` — `isUserInput`, `InputScrollSignal`
 
 ## Reference behaviour

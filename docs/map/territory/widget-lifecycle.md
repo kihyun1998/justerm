@@ -220,7 +220,8 @@ push to the renderer rather than produce an intent):
 ## Code
 
 - `justerm-web/src/terminal.ts` — `Terminal`, `Terminal.mount`, `Terminal.dispose`, `TerminalOptions`,
-  `rendererNotifyingSink`, `INPUT_ATTRIBUTE`; `Terminal.setSuggestion` refuses after dispose (#972)
+  `rendererNotifyingSink`, `INPUT_ATTRIBUTE`; `Terminal.setSuggestion` (#972) and
+  `Terminal.input` (#1118) refuse after dispose
 - `justerm-web/src/renderer.ts` — `Renderer`, with the optional `dispose` and `setFocused` contracts
 - `justerm-web/src/frame-source.ts` — `StubFrameSource`; the `FrameSource` and `Unsubscribe` types live
   in `types.ts`

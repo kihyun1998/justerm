@@ -175,7 +175,7 @@ export function routeWheel(
 /**
  * Whether user input should bring the viewport back to the bottom.
  *
- * Counts: a key, committed IME text, a paste, and a keydown the IME gate swallowed — a bare
+ * Counts: a key, text sent as typed, a paste, and a keydown the IME gate swallowed — a bare
  * modifier on either of the two key paths excepted. Does not: focus and mouse intents. A key
  * vetoed by `TerminalOptions.beforeKey` never becomes an {@link Intent}, so it cannot reach
  * here as one.

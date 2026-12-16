@@ -127,11 +127,12 @@ export type Intent =
   | { kind: "mouse"; event: MouseEvent }
   | { kind: "paste"; text: string }
   | { kind: "focus"; focused: boolean }
-  /** Committed text from an IME composition (#116) — RAW, unbracketed, unlike a
-   * clipboard `paste` (?2004). The backend sends its bytes as typed, not through
-   * justerm-core's `encode_paste`, which brackets under ?2004 and turns every line
-   * ending into CR. Distinct kind because IME insertion behaves like typing, not a
-   * paste. */
+  /** Text sent as typed: committed text from an IME composition
+   * ([#116](https://github.com/kihyun1998/justerm/issues/116)), or text a consumer sends with
+   * `Terminal.input`, such as a macro. RAW, unbracketed, unlike a clipboard `paste` (?2004). The
+   * backend sends its bytes as typed, not through justerm-core's `encode_paste`, which brackets
+   * under ?2004 and turns every line ending into CR. Distinct kind because such text behaves like
+   * typing, not a paste. */
   | { kind: "text"; text: string };
 
 /** The subset of a DOM `<textarea>` the IME composition controller reads (#116).
@@ -549,7 +550,7 @@ function isBareModifier(key: Key): boolean {
 
 /**
  * Whether this signal is the user providing input at all: a key or an IME-swallowed keydown that is
- * not a bare modifier, committed IME text, or a paste. The question the scroll snap and the
+ * not a bare modifier, text sent as typed, or a paste. The question the scroll snap and the
  * selection drop share — and only that: the snap also asks where the view is, the drop does not.
  * Why: [`docs/map/territory/selection.md`](https://github.com/kihyun1998/justerm/blob/master/docs/map/territory/selection.md).
  */

@@ -109,7 +109,8 @@ From the source and the dated calls below.
 
 **Web: DOM event → intent**
 - **The web half normalises, it does not encode.** `Intent` mirrors `input.rs` as a contract (key,
-  mouse, paste, focus, and `text` for an IME commit); the protocol bytes are the backend's job. A
+  mouse, paste, focus, and `text` for text sent as typed: an IME commit, or a consumer's macro through
+  `Terminal.input`, #1118); the protocol bytes are the backend's job. A
   consumer that encoded in the browser would have to replicate the mode tracking, which it cannot see.
 - **The input target is a hidden textarea, not the canvas** (#116) — a canvas cannot receive IME
   events. Focus restoration must go through the widget's own `focus()`; focusing the canvas kills

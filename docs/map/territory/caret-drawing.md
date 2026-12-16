@@ -113,7 +113,7 @@ has no record (Known holes).
   both the application and the override because it can only subtract motion. Composing suppresses the
   blink and nothing else (#592), and is a `setComposing` notification because no frame carries it.
 - **Two restarts: phase and idle are separate clocks.** A cursor *move* is application output and
-  restarts the phase only (`restart`, in `updateCursor`); a keystroke or committed IME text restarts
+  restarts the phase only (`restart`, in `updateCursor`); a keystroke or text sent as typed restarts
   both (`restartFromInput`, via `rendererNotifyingSink` → `restartCursorBlink`, #107/#116), so a live
   TUI never idles out the blink. The input path, not the output, because the echo frame that would
   move the caret arrives a round-trip later. The same sink drives the renderer's focus from a focus

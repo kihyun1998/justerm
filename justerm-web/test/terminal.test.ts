@@ -650,6 +650,122 @@ describe("scrollsToBottomOnInput", () => {
   });
 });
 
+// #1118: input a consumer sends on the user's behalf from outside the widget — a paste from its
+// own menu, a macro — through the same chain the widget's captured input takes.
+describe("Terminal.input", () => {
+  class FocusRenderer extends FakeRenderer {
+    blinkRestarts = 0;
+    restartCursorBlink(): void {
+      this.blinkRestarts++;
+    }
+  }
+  const scrolledUp = (offset: number): DecodedFrame => ({ ...emptyFrame(20, 5), displayOffset: offset });
+  const setup = (opts: { scrollOnUserInput?: boolean } = {}) => {
+    const source = new StubFrameSource();
+    const renderer = new FocusRenderer();
+    const sink = new StubInputSink();
+    const onScroll = vi.fn<(offset: number) => void>();
+    const clear = vi.fn();
+    const selection = { mouseDown: vi.fn(), mouseMove: vi.fn(), mouseUp: vi.fn(), tick: vi.fn(), clear };
+    const term = new Terminal(source, renderer, { input: sink, onScroll, selection, ...opts });
+    return { source, renderer, sink, onScroll, clear, term };
+  };
+  const paste: Intent = { kind: "paste", text: "ls\n" };
+
+  it("returns a scrolled-up view to the bottom before the intent reaches the sink", () => {
+    const { source, sink, onScroll, term } = setup();
+    term.mount();
+    source.push(scrolledUp(7));
+    onScroll.mockImplementation(() => expect(sink.sent).toEqual([]));
+
+    expect(term.input(paste)).toBe(true);
+
+    expect(onScroll.mock.calls).toEqual([[0]]);
+    expect(sink.sent).toEqual([paste]);
+  });
+
+  it("leaves the view where it is when scrollOnUserInput is off, and still sends", () => {
+    const { source, sink, onScroll, term } = setup({ scrollOnUserInput: false });
+    term.mount();
+    source.push(scrolledUp(7));
+
+    expect(term.input({ kind: "text", text: "make\r" })).toBe(true);
+
+    expect(onScroll).not.toHaveBeenCalled();
+    expect(sink.sent).toEqual([{ kind: "text", text: "make\r" }]);
+  });
+
+  it("follows setScrollOnUserInput on a live widget", () => {
+    const { source, onScroll, term } = setup({ scrollOnUserInput: false });
+    term.mount();
+    source.push(scrolledUp(7));
+    term.setScrollOnUserInput(true);
+
+    term.input(paste);
+
+    expect(onScroll.mock.calls).toEqual([[0]]);
+  });
+
+  it("drops the selection, as typed input does", () => {
+    const { clear, sink, term } = setup();
+    term.mount();
+
+    term.input(paste);
+
+    expect(clear).toHaveBeenCalledTimes(1);
+    expect(sink.sent).toEqual([paste]);
+  });
+
+  it("tells the renderer, as typed input does", () => {
+    const { renderer, term } = setup();
+    term.mount();
+
+    term.input({ kind: "text", text: "x" });
+
+    expect(renderer.blinkRestarts).toBe(1);
+  });
+
+  it("does not take a focus intent: the input textarea owns focus", () => {
+    const focus = { kind: "focus", focused: true } as const;
+    // @ts-expect-error
+    const taken: Parameters<Terminal["input"]>[0] = focus;
+    expect(taken).toBe(focus);
+  });
+
+  it("works before mount and with no element, since the chain needs no DOM", () => {
+    const { sink, clear, term } = setup();
+
+    expect(term.input(paste)).toBe(true);
+
+    expect(clear).toHaveBeenCalledTimes(1);
+    expect(sink.sent).toEqual([paste]);
+  });
+
+  it("sends nothing and returns false without an input sink", () => {
+    const clear = vi.fn();
+    const selection = { mouseDown: vi.fn(), mouseMove: vi.fn(), mouseUp: vi.fn(), tick: vi.fn(), clear };
+    const term = new Terminal(new StubFrameSource(), new FakeRenderer(), { selection });
+
+    expect(term.input(paste)).toBe(false);
+    expect(new Terminal(new StubFrameSource(), new FakeRenderer()).input(paste)).toBe(false);
+    expect(clear).not.toHaveBeenCalled();
+  });
+
+  it("after dispose it sends nothing, takes no local effect and returns false", () => {
+    const { source, renderer, sink, onScroll, clear, term } = setup();
+    term.mount();
+    source.push(scrolledUp(7));
+    term.dispose();
+
+    expect(term.input(paste)).toBe(false);
+
+    expect(sink.sent).toEqual([]);
+    expect(onScroll).not.toHaveBeenCalled();
+    expect(clear).not.toHaveBeenCalled();
+    expect(renderer.blinkRestarts).toBe(0);
+  });
+});
+
 // #972: the consumer's suggestion, drawn by the renderer after the engine cursor.
 describe("Terminal suggestion", () => {
   type Call = { col: number; row: number; text: string; color: number; dim: boolean };
