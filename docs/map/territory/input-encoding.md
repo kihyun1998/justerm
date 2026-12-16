@@ -292,7 +292,7 @@ where a wrong byte is invisible until an application misbehaves.
   suite cannot run (`environment: "node"`; its doc says "not unit-tested"), so which DOM default a key
   keeps or cancels — a `paste`, a `copy`, a composition — is proven only by `justerm-web/e2e/demo.spec.ts`
   (#1068's Shift+Insert / Ctrl+Insert test is one, #1117's Cmd+V / Cmd+C test another — its macOS
-  half runs only on a darwin runner, and CI's `web-e2e` job is Linux).
+  half runs only on a darwin runner, which CI's `web-e2e` job has as one of its two OSes).
 - [frame](frame.md) — `mouse_events` (ADR-0016) and `modified_keys` (#941) are header values derived
   from the encoders' own tables; a change to what `encode_key` emits for a modified Enter / Tab /
   Backspace / Escape moves a header value and the `*.ignored.golden` rows of the mode writes.

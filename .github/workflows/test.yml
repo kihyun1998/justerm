@@ -161,8 +161,14 @@ jobs:
   # asserts the aria-live announce + signal paths a screen reader would consume. Split from `web` for
   # the same reason `renderer-proofs` is split from `renderer`: a browser flake must not redden the
   # fast, deterministic gate beside it.
+  # Both OSes: a paste or copy chord is the platform's (Cmd on macOS, Ctrl elsewhere), and the
+  # widget leaves Cmd+<letter> to the browser only on macOS (#1117), so each half needs its own runner.
   web-e2e:
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
     defaults:
       run:
         working-directory: justerm-web
