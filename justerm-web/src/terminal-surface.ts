@@ -1,5 +1,6 @@
 import { ContextLossRelay } from "./context-loss";
 import { DprWatcher, type ResolutionQuery } from "./dpr-watcher";
+import { loadRenderer } from "./wasm-modules";
 
 /**
  * The surface-scoped half of the renderer backend — **every published call that takes no grid**,
@@ -395,13 +396,9 @@ export class TerminalSurface<B extends SurfaceBackend = SurfaceBackend> {
    * The **production entry point** for a host composing more than one terminal —
    * `JustermRenderer.create` calls it too, which is what makes the single-terminal path a use of
    * this one rather than a parallel one.
-   *
-   * The wasm module is loaded with a dynamic `import()`: two top-level wasm-bindgen "bundler"
-   * imports race their init and the second fails (`__wbindgen_externrefs` undefined), so deferring
-   * to runtime lets the bundler instantiate each cleanly.
    */
   static async open(canvasSelector: string): Promise<TerminalSurface<PublishedRenderer>> {
-    const renderer = await import("justerm-renderer");
+    const renderer = await loadRenderer();
     const canvas = document.querySelector<HTMLCanvasElement>(canvasSelector);
     if (!canvas) throw new Error(`justerm-web: canvas ${canvasSelector} not found`);
     return TerminalSurface.forBackend(new renderer.JustermRenderer(canvasSelector), canvas);

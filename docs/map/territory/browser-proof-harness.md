@@ -45,7 +45,7 @@ All from the source and the measurements attributed below; no record states any 
   (measured when the shape was introduced, #731).
 - **A boot gate is a proxy with a validity condition, or a node the subject emits.** `demo/index.html`
   waits for a control bar that mounts before the probe assignments in `demo/main.ts` — sound only
-  because the `justerm-wasm-decode` import between them resolves on the microtask queue, so one
+  because the `loadDecoder()` await between them resolves on the microtask queue, so one
   task-yielding `await` there would break every probe-reading test at once.
   `demo/shared-surface.html` (#776) writes its ready line as the page's last statement, after every
   probe is installed, so it carries no such condition. The second is also xterm.js's shape (it waits
@@ -122,6 +122,23 @@ All from the source and the measurements attributed below; no record states any 
   calibrated against each other (a cursor cell no other probe samples, rows reserved per feature), so
   editing it changes what unrelated assertions mean. At the start of #776 nothing outside `src/` had
   called `TerminalSurface.open`, `JustermRenderer.attach`, `observeViewportRect` or `onDensityChange`.
+- **One spec runs in WebKit, because only WebKit can fail it** (#1119). `concurrent-attach.spec.ts` opens
+  a page that requests each wasm module's first load several times at once (two `TerminalSurface.open`s,
+  then three `attach`es beside a `loadDecoder`), and a path that goes back to an `import()` of its own
+  fails there while Chromium passes. Watched on Playwright's WebKit 26.5: `loadOnce` holding nothing,
+  `build` importing by itself and `open` importing by itself each redden the `webkit` project only.
+  - The page needs its own document: a module loads once per document, and every other page has loaded
+    both before a test can act.
+  - The demo's dev server is what keeps top-level await; a production build with the demo's plugins
+    lowers it and passes without the fix ([widget lifecycle](widget-lifecycle.md)).
+  - It carries no copy of the #735 warm-up: its one assertion waits 20 s on the node the page writes last,
+    and no 5 s `expect` follows.
+  - The `webkit` project exists on macOS only. Playwright's Linux WebKit can crash on a WebGL page where
+    there is no GPU ([playwright#43290](https://github.com/microsoft/playwright/issues/43290), reported on
+    1.62.0), and xterm.js skips WebKit on Linux in its WebGL suite
+    (`addons/addon-webgl/test/WebglRenderer.test.ts`). Linux was not measured here.
+  - It stops being a check when Playwright's WebKit carries the fix (Safari 27's engine), and nothing
+    announces that: the spec stays green.
 - **Isolation differs by suite, deliberately.** The web suite takes a fresh context per test. The
   renderer's screen proofs launch a browser per page and burn one navigation first, because **the
   first document a headless Chromium process renders composites garbage** — solid white at
@@ -188,13 +205,15 @@ All from the source and the measurements attributed below; no record states any 
   gate
 - `justerm-web/e2e/shared-surface.spec.ts` · `justerm-web/demo/shared-surface.ts` — the two-terminal
   suite (#776): placement, per-grid independence, one loss and one recovery
+- `justerm-web/e2e/concurrent-attach.spec.ts` · `justerm-web/demo/concurrent-attach.ts` — the first load
+  of both wasm modules, requested at once (#1119)
 - `justerm-web/e2e/probe.ts` — `readAsyncProbe`, the park-and-harvest helper shared by both web
   suites
 - `justerm-web/demo/main.ts` — the `window.__*Probe` hooks, `__seedRows`, `__output`, `appendTick`,
   `pollForCaret`
 - `justerm-web/test/e2e-async-probe-shape.test.ts` — the web guard: `codeOnly`, `evaluateCalls`,
   `resolvesTo`
-- `justerm-web/playwright.config.ts` — `reuseExistingServer`, `retries`
+- `justerm-web/playwright.config.ts` — `reuseExistingServer`, `retries`, the macOS-only WebKit project
 - `justerm-renderer/e2e/proofs.spec.mjs` — `RATIOS`, `runProof`, the `gridFit` identities
 - `justerm-renderer/e2e/screen-composited.spec.mjs` — `warmUp`, per-page browser
 - `justerm-renderer/e2e/harness-shape.test.mjs` — the renderer guard, same rule, own derivation

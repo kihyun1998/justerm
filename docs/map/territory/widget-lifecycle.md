@@ -117,9 +117,33 @@ packs once (`applyFrame`).
   `justerm-web/test/published-seam.types.ts` §3 pins that unreachability.
 - *The wasm modules load with dynamic `import()`.* Two top-level wasm-bindgen "bundler" imports race
   their init and the second fails (`__wbindgen_externrefs` undefined) — the beamterm adapter's reason
-  too (attributed to that adapter's history; not re-run here). `create` starts the decoder's import in
+  too (attributed to that adapter's history; not re-run here). `create` starts the decoder's load in
   parallel with `TerminalSurface.open`, since splitting the old `Promise.all` across two objects made them
   serial.
+- *Each wasm module has one load, and every path awaits it* (#1119; `loadOnce` behind `loadDecoder` and
+  `loadRenderer`). Where the bundle keeps top-level await (`vite-plugin-wasm` alone, or the demo's plugins
+  under the Vite dev server; `vite-plugin-top-level-await` lowers it in a production build), WebKit before
+  Safari 27 resolves a second `import()` of a module that is still evaluating before it is ready
+  ([WebKit 242740](https://bugs.webkit.org/show_bug.cgi?id=242740)), and the caller meets an
+  uninitialised `wasm`. Measured in a WKWebView on macOS 14.5, 10 page loads each: with an `import()` per
+  call, 2 of 3 concurrent `attach`es failed, and one of two concurrent `TerminalSurface.open` or `create`
+  calls; with one load, none. Playwright's WebKit 26.5 (the build it ships for macOS 14) fails the same
+  way; Chromium does not.
+  - A consumer's own `import("justerm-wasm-decode")` is outside that load and still fails beside an
+    `attach`, or makes the `attach` fail, whichever started second. So does a static import in a file
+    loaded lazily beside an `attach` (6 of 6 in WebKit 26.5 whichever started first, that file failing
+    and the `attach` not; none in Chromium). `loadDecoder` is exported for both; PenTerm's
+    `nativeTerminalCache.ts` has the first shape.
+  - *The load is dropped when it rejects, and that alone recovers nothing today.* The browser remembers
+    the failed module: with the decoder's script or its `.wasm` unreachable once, the next load failed
+    although the server was back, in WKWebView (Safari 17.5), WebKit 26.5, Firefox 151 and Chromium 149,
+    so a page reload is what recovers. After a failed `.wasm` WebKit **resolves** the second `import()`:
+    `loadDecoder` hands out a decoder whose functions throw the uninitialised `wasm` `TypeError`, an
+    `attach` rejects with it, and that load is then held. Firefox and Chromium reject with the first
+    error. HTML stopped keeping a script that failed to fetch
+    ([whatwg/html#10327](https://github.com/whatwg/html/pull/10327), merged 2026-07-15), so an engine that
+    follows it can retry the script; a module that failed while evaluating, the `.wasm` case, is still
+    kept.
 - *The grid is named at birth* (#773, #928, #961): font family, size, both spacings, both weights and
   subpixel go into `TerminalSurface.addGrid` — one bake, where pushing them by setter afterwards baked up
   to eight. That retired an old ordering constraint (font before spacing), which the renderer had already
@@ -231,11 +255,13 @@ push to the renderer rather than produce an intent):
   `build`, `assemble`, `blinkTick`, `trackBlinkCells`, `setFocused`, `dispose`
 - `justerm-web/src/terminal-surface.ts` — `TerminalSurface.dispose`, `GridLease` (`onReapply`, `onEnd`,
   `release`), `SurfaceDeps` — the instantiation seam that makes the composition host-testable
+- `justerm-web/src/wasm-modules.ts` — `loadOnce`, `loadDecoder` (exported), `loadRenderer`
 - `justerm-web/src/dpr-watcher.ts` — `DprWatcher`, surface-scoped since #775
 - `justerm-web/src/composition.ts` — `CompositionController`, `preeditIntent`, `preeditLatch`
 - Tests: `justerm-web/test/terminal.test.ts` (fake renderer), `frame-loop.test.ts`,
-  `context-loss.test.ts`, `terminal-surface.test.ts`; browser proofs in `justerm-web/e2e/demo.spec.ts`
-  and `shared-surface.spec.ts` (`#606`, `#579`, `#801`, `#912` titles)
+  `context-loss.test.ts`, `terminal-surface.test.ts`, `wasm-modules.test.ts`; browser proofs in `justerm-web/e2e/demo.spec.ts`
+  and `shared-surface.spec.ts` (`#606`, `#579`, `#801`, `#912` titles), and `concurrent-attach.spec.ts`
+  (#1119), run in WebKit
 
 ## Reference behaviour
 

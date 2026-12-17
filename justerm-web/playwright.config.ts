@@ -46,5 +46,16 @@ export default defineConfig({
         launchOptions: { args: ["--autoplay-policy=no-user-gesture-required"] },
       },
     },
+    // The one spec whose defect only WebKit shows (#1119), and macOS only: Playwright's Linux WebKit
+    // can crash on WebGL without a GPU (https://github.com/microsoft/playwright/issues/43290).
+    ...(process.platform === "darwin"
+      ? [
+          {
+            name: "webkit",
+            testMatch: "concurrent-attach.spec.ts",
+            use: { ...devices["Desktop Safari"] },
+          },
+        ]
+      : []),
   ],
 });

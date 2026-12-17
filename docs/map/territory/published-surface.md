@@ -190,6 +190,12 @@ From reading the gates and their headers, with measurements attributed to the is
   parameters is assignable where one of more is expected and a numeric enum accepts a `number`.
   `decoder.Flags` in place of `decoder.UnderlineStyle` is caught. So `cell-style-context.test.ts`
   asserts reference identity, and the extraction exists for that test.
+- **`loadDecoder` puts the whole decoder module on the widget's published surface** (#1119). It is
+  exported because a consumer's own import of the decoder races the widget's on WebKit
+  ([widget lifecycle](widget-lifecycle.md)), and a documented "await the decoder first" leaves every
+  consumer to get that order right. Its return type is the decoder's module type, so **a decoder export
+  that disappears is a breaking change of `justerm-web` too** (maintainer, #1119), at the bump of its
+  decoder range that loses it.
 - **A binding added in the repo is absent until published.** The widget consumes the renderer from
   npm, so a new binding is missing at runtime and from the `.d.ts` until a `renderer-v*` tag ships
   it. Declared required, it would make the widget fail to typecheck against every older renderer;
@@ -268,6 +274,7 @@ roster here would go stale (`#552`). `public_struct_reasons.rs` derives the publ
 - `justerm-web/src/justerm-renderer.ts` — `RendererBackend`, `JustermRenderer.build`,
   `cellStyleContext`
 - `justerm-web/src/terminal-surface.ts` — `SurfaceBackend`
+- `justerm-web/src/wasm-modules.ts` — `loadDecoder`
 - `justerm-web/src/cursor.ts` — `resolveCursorShape`
 - `justerm-web/test/published-seam.types.ts` — `Feeds`, `NotMirrored`, `ReviewedDecoderExports`,
   `UnreviewedDecoderExports`, `UnpinnedByThisFile`
@@ -332,6 +339,9 @@ count over this project's own dependency closure.
 - **`ModifiedKeys`' values are not checked against the decoder at runtime** — only its names, in
   `published-seam.types.ts`. `MarkerKind` and `MouseEvents` have the runtime check (#885); this one
   was added after and did not get it (found 2026-10-22).
+- **A decoder export that disappears is not caught**, though it breaks `justerm-web` (#1119).
+  `UnreviewedDecoderExports` names additions only: with `modifiedKeyBits` removed from the decoder's
+  declarations, `pnpm typecheck` passed.
 - **`cursorShape`'s mapping in `resolveCursorShape` is unchecked** against the decoder.
 - **`Span`, `MarkerPosition` and `MouseEvent` have no `Default`**, the follow-up their #844
   doc-comments record.

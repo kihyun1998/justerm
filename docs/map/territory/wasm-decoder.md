@@ -139,7 +139,9 @@ wasm output (no version-range mirror at all).
   widths (`extra` as `u32` since #621/#627); a width change here must still feed the renderer's
   parameters.
 - [widget lifecycle](widget-lifecycle.md) — `JustermRenderer` imports this package dynamically for
-  `buildPalette`/`flags`/`underlineStyle`; a module-scope export renamed here breaks construction.
+  `buildPalette`/`flags`/`underlineStyle`; a module-scope export renamed here breaks construction, and
+  any export removed here is breaking for `justerm-web`, whose `loadDecoder` hands out the whole module
+  ([published surface](published-surface.md), #1119).
 - [colour policy](colour-policy.md) — `buildPalette`'s 16..255 formula and `resolveRgb`'s tag decoding
   are the fixed standard every palette resolution assumes.
 

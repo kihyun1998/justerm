@@ -326,8 +326,8 @@ where a wrong byte is invisible until an application misbehaves.
 - **Cmd+<letter> on macOS keeps its default in the hidden textarea** (#1117). Cmd+A selects, Cmd+Z
   undoes and Cmd+X cuts the textarea's own content, which the widget clears once idle; whether undo
   can bring committed IME text back is unmeasured.
-- **WebKit is unmeasured for #1117.** The e2e drives Chromium only; that Cmd+V fires `paste` on a
-  WebKit textarea whose keydown is left alone is neither run nor read.
+- **WebKit is unmeasured for #1117.** The e2e runs the paste tests in Chromium only; that Cmd+V
+  fires `paste` on a WebKit textarea whose keydown is left alone is neither run nor read.
 - **No same-cell motion dedup** (#902 left it out, maintainer's call). All three references drop a
   repeated motion report, and core is stateless, so `?1003` repeats a cell at pointer rate. The key is
   unresolved: a cell key drops the sub-cell motion `?1016` exists to carry, a pixel key duplicates cell

@@ -19,6 +19,7 @@ import {
   DecorationRegistry,
   DomAccessibleView,
   JustermRenderer,
+  loadDecoder,
   MarkerKind,
   MouseEvents,
   SCROLLBAR_THUMB_ATTRIBUTE,
@@ -1468,7 +1469,7 @@ const searchPort: SearchPort = {
 // Real wasm regex validator (core's dialect, #316 D2) — the search box red-flags
 // an invalid regex-mode query as-you-type rather than showing a silent 0 matches.
 // JS `RegExp` can't stand in: its grammar differs from core's `regex` crate.
-const { isValidRegex } = await import("justerm-wasm-decode");
+const { isValidRegex } = await loadDecoder();
 const search: SearchController = new SearchController(searchPort, {
   isValidRegex,
   // The debounced re-search moves the CURRENT index too, not just the total

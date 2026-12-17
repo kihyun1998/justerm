@@ -10,8 +10,11 @@ pnpm test         # vitest — the pure render core (no GL/wasm)
 pnpm typecheck    # tsc --noEmit, three tsconfig projects
 pnpm build        # tsup -> dist/
 pnpm demo         # NOT `vite demo` / `pnpm dlx vite demo`
-pnpm test:e2e     # playwright, drives the real wasm in headless Chromium
+pnpm test:e2e     # playwright, drives the real wasm in headless Chromium, and one spec in WebKit on macOS
 ```
+
+`pnpm test:e2e` needs its browsers once: `pnpm exec playwright install chromium`, and on macOS
+`webkit` too.
 
 > **Use `pnpm demo`, not `vite demo`.** `pnpm demo` runs the project's Vite with `vite.config.ts`,
 > which sets `root: demo` and loads `vite-plugin-wasm` + `vite-plugin-top-level-await` (required to
@@ -29,6 +32,7 @@ canvas. Run `pnpm demo`, then open `/shared-surface.html`.
 - `src/renderer.ts` — the `Renderer` port the widget drives.
 - `src/justerm-renderer.ts` — the real adapter over `justerm-renderer` (WASM + WebGL2).
 - `src/terminal-surface.ts` — `TerminalSurface`, `observeViewportRect`, `viewportOrigin`.
+- `src/wasm-modules.ts` — `loadDecoder` and `loadRenderer`, the only places `src/` imports a wasm module.
 - `src/cell-mirror.ts` — the viewport-sized text mirror behind the accessible view and link state.
 - `src/link-tracker.ts` — `LinkTracker`, internal; not a public export.
 - `src/terminal.ts` — `Terminal`, which wires a `FrameSource` to a `Renderer`.

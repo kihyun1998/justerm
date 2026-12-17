@@ -271,9 +271,11 @@ includes) — the demo, e2e and tests are not shipped. `justerm-web` needs its o
 (§ Registry auth).
 
 **Which version bump?** `justerm-web`'s public surface is `src/index.ts` (what `dist` re-exports) —
-*not* its dependencies' Rust symbols. Note the renderer's own versioning basis is still open (#465):
-two `renderer-v*` minors were cut for Rust symbols no consumer imports, and each forced a caret bump
-here. Don't inherit that pattern on this track.
+*not* its dependencies' Rust symbols. One part of it is a dependency's: `loadDecoder` returns the
+decoder module, so a range bump that loses a decoder export is breaking here too
+(`docs/map/territory/published-surface.md`, #1119). Note the renderer's own versioning basis is still
+open (#465): two `renderer-v*` minors were cut for Rust symbols no consumer imports, and each forced a
+caret bump here. Don't inherit that pattern on this track.
 
 ## Licence texts must be *listed*, not just present (#472)
 

@@ -57,6 +57,7 @@ export type {
   JustermRendererOptions,
   Theme,
 } from "./justerm-renderer";
+export { loadDecoder } from "./wasm-modules";
 export type { CursorStyle } from "./cursor";
 // TerminalSurface (#775, Epic #287 S7) — one canvas, one WebGL2 context, N attached terminals.
 // The only new noun: `JustermRenderer.create` composes one internally for the single-terminal

@@ -112,6 +112,27 @@ each is an injected seam rather than a built-in policy, so the host stays in con
 transport, clipboard and theme. See the [demo](https://github.com/kihyun1998/justerm/blob/master/justerm-web/demo/main.ts)
 for a fully wired example.
 
+## Using the decoder yourself
+
+If you also call `justerm-wasm-decode` directly, load it with `loadDecoder()` rather than importing it
+yourself:
+
+```ts
+import { JustermRenderer, loadDecoder } from "justerm-web";
+
+const [renderer, decoder] = await Promise.all([
+  JustermRenderer.create({ canvasSelector: "#term", /* … */ }),
+  loadDecoder(),
+]);
+const frame = decoder.decodeFrame(bytes);
+```
+
+It answers the same module the widget loads, from the same request. Before Safari 27, WebKit resolves
+an import of a module that is still evaluating before that module is ready
+([WebKit 242740](https://bugs.webkit.org/show_bug.cgi?id=242740)). So an `import()` of your own, or a
+static import in a file you load lazily, that runs beside `create` or `attach` leaves one of the two
+calling a decoder that is not initialised yet.
+
 ## A scrollbar lane
 
 `Scrollbar` floats over the right edge of the pane and takes no layout width, so by default the

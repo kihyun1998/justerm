@@ -21,6 +21,7 @@ import {
 } from "./renderer-wire";
 import { TextBlink } from "./text-blink";
 import type { DecodedFrame, FlagBits, UnderlineStyle, UnderlineStyles } from "./types";
+import { loadDecoder } from "./wasm-modules";
 
 /**
  * The two decoder members the widget **carries** rather than lets a consumer re-import (#862).
@@ -643,11 +644,10 @@ export class JustermRenderer implements Renderer {
 
   static async create(opts: JustermRendererOptions): Promise<JustermRenderer> {
     // The surface is composed here, so this object ends it (the `composedSurface` parameter). Both
-    // wasm modules load in parallel: the decoder's import starts here and `build`'s own `await` on it
-    // resolves from the module registry.
+    // wasm modules load in parallel: the decoder's load starts here and `build` awaits the same one.
     const [surface] = await Promise.all([
       TerminalSurface.open(opts.canvasSelector),
-      import("justerm-wasm-decode"),
+      loadDecoder(),
     ]);
     // What this method composes, it ends — on the failure path too, or a throw strands a bound
     // context, a density watcher and a canvas listener.
@@ -668,9 +668,9 @@ export class JustermRenderer implements Renderer {
     composedSurface: boolean,
     opts: AttachedRendererOptions,
   ): Promise<JustermRenderer> {
-    // Dynamic import (docs/map/territory/widget-lifecycle.md § How a `JustermRenderer` is built). Only
-    // the decoder — the renderer module is the surface's.
-    const decoder = await import("justerm-wasm-decode");
+    // Only the decoder — the renderer module is the surface's
+    // (docs/map/territory/widget-lifecycle.md § How a `JustermRenderer` is built).
+    const decoder = await loadDecoder();
     const t = opts.theme;
     const paletteColors = decoder.buildPalette(Uint32Array.from(t.ansi));
     const backend = surface.rendererBackend();

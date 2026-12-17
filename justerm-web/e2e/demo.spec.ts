@@ -119,7 +119,7 @@ test.beforeEach(async ({ page, bootUrl }) => {
   //
   // A PROXY, sound only while nothing task-yielding (a `fetch`, a `setTimeout`, an `img.decode()`)
   // is awaited between the bar mounting and the `window.__*Probe` assignments in `demo/main.ts` —
-  // the `await import("justerm-wasm-decode")` between them resolves on the microtask queue. Break
+  // the `await loadDecoder()` between them resolves on the microtask queue. Break
   // that and every probe-reading test fails with `window.__xProbe is not a function`; move this gate
   // to something the probes emit. The 30s timeout is deliberate: this gate asserts THAT the app
   // booted, not how fast (`docs/map/territory/browser-proof-harness.md`).
