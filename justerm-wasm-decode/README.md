@@ -77,6 +77,21 @@ for (let s = 0; s < spans.length; s += 5) {
 frame.free(); // release the column views — or scope with `using frame = decodeFrame(...)`
 ```
 
+### Beside `justerm-web`
+
+`justerm-web` loads this package itself. If you use both, get the decoder from its `loadDecoder()`
+instead of importing it as above:
+
+```js
+import { loadDecoder } from "justerm-web";
+
+const { decodeFrame, buildPalette, flags } = await loadDecoder();
+```
+
+Before Safari 27, WebKit resolves an import of a module that is still evaluating before that module is
+ready ([WebKit 242740](https://bugs.webkit.org/show_bug.cgi?id=242740)), so an import of your own that
+runs beside the widget's can leave one of the two calling a decoder that is not initialised yet.
+
 ### Lifetime of the columns
 
 `codepoints` / `fg` / `bg` / `flags` / `extra` / `link` / `spans` are **zero-copy views** into WASM
