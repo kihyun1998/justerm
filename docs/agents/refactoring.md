@@ -5,3 +5,6 @@ refactoring reviewer reads it; `ask-it` adds a line only where the person keeps 
 - A widget option that gates a pure decision is that decision's parameter, so the decision stays testable without a DOM (#1114).
 - A rule a published doc comment states is restated there, not linked to a symbol the package does not export: such a link dangles in the shipped `.d.ts` (#1117).
 - A published doc comment links an exported symbol that owns a rule, and restates only what no exported symbol holds (#1118).
+- A rule a published doc comment states is not written again in the internal comment beside it, which keeps the outside link only: a wrong copy has to be found and fixed twice (#1119).
+- The demo uses the API the README tells a consumer to use, since the README points to the demo as the worked example (#1119).
+- A comment that explains a call moves with the call; left behind, it describes code that is no longer there and ships in the `.d.ts` (#1119).
