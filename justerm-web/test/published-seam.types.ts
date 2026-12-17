@@ -173,6 +173,13 @@ type UnreviewedDecoderExports = Exclude<
 >;
 holds<Equal<UnreviewedDecoderExports, never>>(true);
 
+/** An export `loadDecoder` no longer hands out is a breaking change of this package (#1119). */
+type MissingDecoderExports = Exclude<
+  ReviewedDecoderExports,
+  Extract<keyof typeof import("justerm-wasm-decode"), string>
+>;
+holds<Equal<MissingDecoderExports, never>>(true);
+
 /** The member names of the two hand-kept value spaces match the decoder's (#885). */
 type NumberKeys<T> = { [K in keyof T]: T[K] extends number ? K : never }[keyof T];
 holds<Equal<keyof typeof LocalMarkerKind, keyof (typeof import("justerm-wasm-decode"))["MarkerKind"]>>(true);

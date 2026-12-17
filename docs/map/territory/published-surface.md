@@ -195,7 +195,8 @@ From reading the gates and their headers, with measurements attributed to the is
   ([widget lifecycle](widget-lifecycle.md)), and a documented "await the decoder first" leaves every
   consumer to get that order right. Its return type is the decoder's module type, so **a decoder export
   that disappears is a breaking change of `justerm-web` too** (maintainer, #1119), at the bump of its
-  decoder range that loses it.
+  decoder range that loses it. `MissingDecoderExports` fails `pnpm typecheck` at that bump. It reads
+  export names only: a changed signature under the same name passes it.
 - **A binding added in the repo is absent until published.** The widget consumes the renderer from
   npm, so a new binding is missing at runtime and from the `.d.ts` until a `renderer-v*` tag ships
   it. Declared required, it would make the widget fail to typecheck against every older renderer;
@@ -277,7 +278,7 @@ roster here would go stale (`#552`). `public_struct_reasons.rs` derives the publ
 - `justerm-web/src/wasm-modules.ts` — `loadDecoder`
 - `justerm-web/src/cursor.ts` — `resolveCursorShape`
 - `justerm-web/test/published-seam.types.ts` — `Feeds`, `NotMirrored`, `ReviewedDecoderExports`,
-  `UnreviewedDecoderExports`, `UnpinnedByThisFile`
+  `UnreviewedDecoderExports`, `MissingDecoderExports`, `UnpinnedByThisFile`
 - `justerm-web/test/published-decode.test.ts` · `cell-style-context.test.ts`
 - `justerm-web/package.json` — the two version ranges
 
@@ -339,9 +340,6 @@ count over this project's own dependency closure.
 - **`ModifiedKeys`' values are not checked against the decoder at runtime** — only its names, in
   `published-seam.types.ts`. `MarkerKind` and `MouseEvents` have the runtime check (#885); this one
   was added after and did not get it (found 2026-10-22).
-- **A decoder export that disappears is not caught**, though it breaks `justerm-web` (#1119).
-  `UnreviewedDecoderExports` names additions only: with `modifiedKeyBits` removed from the decoder's
-  declarations, `pnpm typecheck` passed.
 - **`cursorShape`'s mapping in `resolveCursorShape` is unchecked** against the decoder.
 - **`Span`, `MarkerPosition` and `MouseEvent` have no `Default`**, the follow-up their #844
   doc-comments record.
