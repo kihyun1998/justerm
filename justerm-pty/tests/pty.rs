@@ -6,7 +6,7 @@
 
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use justerm_core::{Engine, FrameSink, Session, decode};
@@ -14,6 +14,8 @@ use justerm_pty::{Command, Decode, Encode, Exit, Flow, OnOutput, OnTick, Options
 
 const HELPER: &str = "JUSTERM_PTY_HELPER";
 const MARKER: &str = "hello-from-the-child";
+#[cfg(windows)]
+const NUMBERED_LINES: usize = 9000;
 const UTF8_SAMPLE: &str = "\u{d55c}\u{ae00} e\u{301}";
 
 /// What the child does, chosen by the value of `JUSTERM_PTY_HELPER`.
@@ -151,6 +153,14 @@ fn helper(mode: &str) {
         "echo-line" => {
             say(&format!("GOT:{}", visible(&read_line())));
             std::thread::sleep(Duration::from_millis(300));
+        }
+        #[cfg(windows)]
+        "numbered-lines-then-wait" => {
+            let lines: String = (1..=NUMBERED_LINES)
+                .map(|i| format!("L{i:05} {}\r\n", "x".repeat(36)))
+                .collect();
+            say(&lines);
+            read_line();
         }
         // Ask the terminal for its attributes (DA1), then print the line that comes back.
         "query-then-echo" => {
@@ -896,13 +906,22 @@ impl RawRecorder {
 fn spawn_raw(
     mode: &str,
     options: Options,
-    sink: RawRecorder,
+    sink: impl RawSink + 'static,
+) -> (Pty, mpsc::Receiver<Exit>, Arc<AtomicBool>) {
+    spawn_raw_at(mode, (80, 24), options, sink)
+}
+
+fn spawn_raw_at(
+    mode: &str,
+    (cols, rows): (u16, u16),
+    options: Options,
+    sink: impl RawSink + 'static,
 ) -> (Pty, mpsc::Receiver<Exit>, Arc<AtomicBool>) {
     let (tx, rx) = mpsc::channel();
     let exited = Arc::new(AtomicBool::new(false));
     let flag = Arc::clone(&exited);
     let command = Command::new(std::env::current_exe().unwrap()).env(HELPER, mode);
-    let pty = Pty::spawn_raw(command, 80, 24, options, sink.clone(), move |exit| {
+    let pty = Pty::spawn_raw(command, cols, rows, options, sink, move |exit| {
         flag.store(true, Ordering::SeqCst);
         let _ = tx.send(exit);
     })
@@ -1125,6 +1144,211 @@ fn raw_mode_has_no_screen_to_resize_apart_from_the_child() {
     pty.terminate();
     rx.recv_timeout(Duration::from_secs(20))
         .expect("terminated");
+}
+
+#[derive(Clone, Default)]
+struct ResizingSink {
+    pty: Arc<OnceLock<Pty>>,
+    asked: Arc<AtomicBool>,
+    text: Arc<Mutex<String>>,
+    sizes: Arc<Mutex<Vec<(usize, usize)>>>,
+}
+
+impl RawSink for ResizingSink {
+    fn output(&mut self, bytes: &[u8]) -> Flow {
+        self.text
+            .lock()
+            .unwrap()
+            .push_str(&String::from_utf8_lossy(bytes));
+        if let Some(pty) = self.pty.get()
+            && !self.asked.swap(true, Ordering::SeqCst)
+        {
+            pty.resize(100, 30);
+        }
+        Flow::Continue
+    }
+
+    fn resized(&mut self, cols: usize, rows: usize) {
+        self.sizes.lock().unwrap().push((cols, rows));
+        if (cols, rows) == (100, 30) {
+            self.pty.get().unwrap().resize(90, 20);
+        }
+    }
+}
+
+fn a_raw_sink_may_resize_from_inside_its_own_calls() {
+    let sink = ResizingSink::default();
+    let (pty, rx, _exited) = spawn_raw("size-on-line", Options::default(), sink.clone());
+    let text = || sink.text.lock().unwrap().clone();
+    assert!(eventually(Duration::from_secs(10), || text().contains("SIZE:80x24;")));
+    let _ = sink.pty.set(pty);
+    let pty = sink.pty.get().unwrap();
+    pty.write(b"\r").unwrap();
+    assert!(
+        eventually(Duration::from_secs(10), || *sink.sizes.lock().unwrap()
+            == [(100, 30), (90, 20)]),
+        "sizes: {:?}",
+        sink.sizes.lock().unwrap()
+    );
+    pty.write(b"\r").unwrap();
+    assert!(
+        eventually(Duration::from_secs(10), || text().contains("SIZE:90x20;")),
+        "sink: {:?}",
+        text()
+    );
+    pty.terminate();
+    rx.recv_timeout(Duration::from_secs(20))
+        .expect("terminated");
+}
+
+#[cfg(windows)]
+#[derive(Clone)]
+struct EngineSink {
+    engine: Arc<Mutex<Engine>>,
+    fed: Arc<AtomicUsize>,
+}
+
+#[cfg(windows)]
+impl EngineSink {
+    fn new(cols: usize, rows: usize) -> Self {
+        let mut engine = Engine::with_scrollback(cols, rows, 2 * NUMBERED_LINES);
+        engine.set_grow_from_history(false);
+        EngineSink {
+            engine: Arc::new(Mutex::new(engine)),
+            fed: Arc::default(),
+        }
+    }
+
+    fn size(&self) -> (usize, usize) {
+        let engine = self.engine.lock().unwrap();
+        (engine.grid().cols(), engine.grid().rows())
+    }
+
+    fn text(&self) -> String {
+        self.engine.lock().unwrap().accessible_text()
+    }
+}
+
+#[cfg(windows)]
+impl RawSink for EngineSink {
+    fn output(&mut self, bytes: &[u8]) -> Flow {
+        self.engine.lock().unwrap().feed(bytes);
+        self.fed.fetch_add(bytes.len(), Ordering::SeqCst);
+        Flow::Continue
+    }
+
+    fn resized(&mut self, cols: usize, rows: usize) {
+        self.engine.lock().unwrap().resize(cols, rows);
+    }
+}
+
+#[cfg(windows)]
+struct Printed {
+    lost: usize,
+    doubled: usize,
+    resized_during_output: bool,
+}
+
+#[cfg(windows)]
+fn numbered_lines_resized_to(sizes: &[(usize, usize)]) -> Printed {
+    let sink = EngineSink::new(120, 40);
+    let (pty, rx, _exited) = spawn_raw_at(
+        "numbered-lines-then-wait",
+        (120, 40),
+        Options::default(),
+        sink.clone(),
+    );
+    let fed = || sink.fed.load(Ordering::SeqCst);
+    let start = Instant::now();
+    while fed() < 100_000 && start.elapsed() < Duration::from_secs(20) {
+        std::thread::yield_now();
+    }
+    let last = format!("L{NUMBERED_LINES:05} ");
+    let mut resized_during_output = true;
+    for &(cols, rows) in sizes {
+        resized_during_output &= !sink.text().contains(&last);
+        pty.resize(cols, rows);
+        assert!(
+            eventually(Duration::from_secs(5), || sink.size() == (cols, rows)),
+            "the sink never took {cols}x{rows}"
+        );
+    }
+    assert!(eventually(Duration::from_secs(20), || {
+        let before = fed();
+        std::thread::sleep(Duration::from_millis(200));
+        fed() == before && sink.text().contains(&last)
+    }));
+    let mut seen = vec![0; NUMBERED_LINES + 1];
+    for line in sink.text().lines() {
+        if let Some(i) = line.get(1..6).and_then(|i| i.parse::<usize>().ok()) {
+            seen[i] += 1;
+        }
+    }
+    pty.write(b"\r").unwrap();
+    rx.recv_timeout(Duration::from_secs(20))
+        .expect("the child exits");
+    Printed {
+        lost: seen[1..].iter().filter(|n| **n == 0).count(),
+        doubled: seen[1..].iter().filter(|n| **n > 1).count(),
+        resized_during_output,
+    }
+}
+
+#[cfg(windows)]
+fn a_raw_resize_during_output_loses_and_doubles_no_line() {
+    const RUNS: usize = 3;
+    let shapes: [&[(usize, usize)]; 7] = [
+        &[(120, 48)],
+        &[(120, 32)],
+        &[(100, 40)],
+        &[(140, 40)],
+        &[(140, 32)],
+        &[(140, 48)],
+        &[(111, 36), (102, 32), (93, 40), (120, 36)],
+    ];
+    let mut wrong = Vec::new();
+    for sizes in shapes {
+        let mut during_output = 0;
+        for run in 1..=RUNS {
+            let printed = numbered_lines_resized_to(sizes);
+            during_output += usize::from(printed.resized_during_output);
+            if (printed.lost, printed.doubled) != (0, 0) {
+                wrong.push((sizes, run, printed.lost, printed.doubled));
+            }
+        }
+        assert!(
+            during_output > 0,
+            "{sizes:?} was never asked for during output"
+        );
+    }
+    assert!(wrong.is_empty(), "(sizes, run, lost, doubled): {wrong:?}");
+}
+
+#[cfg(windows)]
+fn a_raw_grow_of_a_screen_that_is_not_full_puts_no_blank_row_in_the_history() {
+    for (mode, printed_before, printed_after) in [
+        ("late-cursor-move", "", "Z"),
+        ("size-on-line", "SIZE:80x24;", "SIZE:120x40;"),
+    ] {
+        for _ in 0..3 {
+            let sink = EngineSink::new(80, 24);
+            let (pty, rx, _exited) = spawn_raw(mode, Options::default(), sink.clone());
+            assert!(eventually(Duration::from_secs(10), || sink
+                .text()
+                .contains(printed_before)));
+            pty.resize(120, 40);
+            assert!(eventually(Duration::from_secs(5), || sink.size() == (120, 40)));
+            pty.write(b"\r").unwrap();
+            assert!(eventually(Duration::from_secs(10), || sink
+                .text()
+                .contains(printed_after)));
+            let blank_rows = sink.engine.lock().unwrap().scrollback_len();
+            assert_eq!(blank_rows, 0, "{mode}: {:?}", sink.text());
+            pty.terminate();
+            rx.recv_timeout(Duration::from_secs(20))
+                .expect("terminated");
+        }
+    }
 }
 
 /// Windows only: a ConPTY asks for the cursor position before it runs the child, and the pty
@@ -1810,6 +2034,10 @@ fn main() {
             "terminate_ends_a_paused_raw_pty",
             terminate_ends_a_paused_raw_pty as fn(),
         ),
+        (
+            "a_raw_sink_may_resize_from_inside_its_own_calls",
+            a_raw_sink_may_resize_from_inside_its_own_calls as fn(),
+        ),
     ]);
     #[cfg(not(target_os = "macos"))]
     tests.push((
@@ -1832,6 +2060,14 @@ fn main() {
         (
             "a_raw_child_starts_with_no_consumer_write",
             a_raw_child_starts_with_no_consumer_write as fn(),
+        ),
+        (
+            "a_raw_resize_during_output_loses_and_doubles_no_line",
+            a_raw_resize_during_output_loses_and_doubles_no_line as fn(),
+        ),
+        (
+            "a_raw_grow_of_a_screen_that_is_not_full_puts_no_blank_row_in_the_history",
+            a_raw_grow_of_a_screen_that_is_not_full_puts_no_blank_row_in_the_history as fn(),
         ),
         (
             "a_conpty_resize_right_after_output_loses_no_row",

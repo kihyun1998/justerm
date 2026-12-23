@@ -295,3 +295,29 @@ covers a repaint that never comes, and the two engine-first conditions were each
 that removes rows, and a cursor above the last row, which includes a resize before the first paint).
 `Pty::resize_screen` is unchanged, since the console is not being resized: S1's split is not covered by
 this. What it does not decide: whether a drag on Windows needs the same treatment.
+
+## Amended 2026-12-23, #1122: a Raw mode sink is told when to take a size
+
+**S5 — `RawSink` gains `resized(cols, rows)`, with an empty default body, and it is called on every
+OS.** A Raw mode consumer calls `Pty::resize` and resizes its own terminal only in `resized`. **A
+judgement made by the maintainer** at #1122's triage, over calling it on Windows only. That the point
+is found here and not in PenTerm, where a throwaway version was tried, is the maintainer's too: which
+bytes mark it is the pseudo-terminal's fact, and every Raw mode consumer on Windows needs it. Decided
+on #1122's measurements: with the terminal resized at the request, output laid out for the old size
+lost lines in 28 of 28 headless runs that made it 8 rows taller, and in none at the point S6 names.
+
+**S6 — On Windows the point is the first `ESC[?25l` or `ESC[H` in the decoded output after the
+request, or `REPAINT_WAIT` after it when neither comes** (a derivation, measured in #1122). The cursor
+hide comes before both the scroll conhost still owes and the repaint, so growing and shrinking follow
+one rule that needs neither the cursor nor the old size, which a Raw mode pty does not have. `ESC[H`
+alone lost lines when rows were removed. The bound does not run while the sink has paused reading,
+since the repaint may be there unread. On macOS and Linux there is nothing to wait for: the size goes
+before the next output, or on the pump thread's next pass.
+
+**S7 — Every waiting size is handed over, in order, and a size still waiting at the exit goes before
+`on_exit`** (a derivation). Handing over only the last lost 118 lines against 22 where sizes shared a
+point (#1122 triage, 8 runs, 161 resizes). The waiting sizes are behind a lock of their own, so a sink
+may still call `Pty::resize` from inside its own calls.
+
+What this does not decide: Frame mode keeps S4's rule by the maintainer's word. The cursor hide was not
+measured on the engine for it, nor on wrapped lines.

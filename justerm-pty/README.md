@@ -21,5 +21,8 @@ Runs a command in a pseudo-terminal and drives a [`justerm-core`](https://crates
   `Options::on_tick` runs just before each pump.
 - **Raw mode.** `Pty::spawn_raw` runs the child with no engine and hands its output to your own
   terminal (a `RawSink`). Your terminal answers the child's queries, and your sink can pause reading
-  until `Pty::resume`. On Windows the cursor-position query the ConPTY itself sends at start is
+  until `Pty::resume`. `Pty::resize` tells the child, and your sink's `resized` says when your
+  terminal should take the size: resize it only there, or a Windows resize during output loses lines
+  or repeats them. After `on_exit` no `resized` comes, so resize an ended child's terminal yourself.
+  On Windows the cursor-position query the ConPTY itself sends at start is
   answered for you, from `Options::start_cursor` (where your terminal's cursor is at spawn).

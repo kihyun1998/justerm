@@ -26,11 +26,12 @@
 //! command), not through a hook.
 
 use std::borrow::Cow;
+use std::collections::VecDeque;
 use std::ffi::OsString;
 use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, mpsc};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, TryLockError, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -137,8 +138,10 @@ pub struct Options {
     /// Sees the child's output, decoded, on the reader thread: exactly the bytes the engine is fed
     /// (or, in [Raw mode](Pty::spawn_raw), that the sink is handed), in order. It is called under
     /// the reader's lock — the session's, or in Raw mode the sink's — so it must not lock the
-    /// session or call [`Pty::resume`] itself. It is never called after `on_exit`. In Raw mode on
-    /// Windows it does not see the ConPTY's start-up cursor query, which the pty answers (see
+    /// session or call [`Pty::resume`] itself. It is never called after `on_exit`. In Raw mode it is
+    /// called once for each [`RawSink::output`], with the same bytes, so a read split around a
+    /// [`RawSink::resized`] reaches it in the same two parts. In Raw mode on Windows it does not see
+    /// the ConPTY's start-up cursor query, which the pty answers (see
     /// [`start_cursor`](Options::start_cursor)).
     pub on_output: Option<OnOutput>,
     /// Runs on the pump thread every [`pump_every`](Options::pump_every), just before the pump and
@@ -201,6 +204,31 @@ pub trait RawSink: Send {
     /// Take one chunk of output, and say whether reading may go on. It runs under the reader's
     /// lock, which [`Pty::resume`] takes too: resume from another thread, never from here.
     fn output(&mut self, bytes: &[u8]) -> Flow;
+
+    /// Give the consumer's terminal this size now. It is called once for each [`Pty::resize`], with
+    /// the size as it was asked for and in the order asked, and never during an
+    /// [`output`](RawSink::output). By default it does nothing: a sink without it gets the same
+    /// bytes in the same order.
+    ///
+    /// - **On Windows** the console goes on sending output laid out for the old size after a resize,
+    ///   and then repaints the screen at the new one. This is called where that repaint begins,
+    ///   between the output before it and the rest: just before the first `ESC[?25l` or `ESC[H`
+    ///   after the `Pty::resize`, or about half a second after it when neither comes. That time does
+    ///   not run while reading is [paused](Flow::Pause). A terminal resized at the `Pty::resize`
+    ///   instead loses lines, or gets some twice, when the child is printing
+    ///   ([#1122](https://github.com/kihyun1998/justerm/issues/1122)).
+    /// - **On macOS and Linux** there is no such repaint. This is called before the next output, or
+    ///   within 50 ms when none comes, also while reading is paused.
+    ///
+    /// It runs on the reader thread or the pump thread, under the lock `output` runs under, so it
+    /// must not call [`Pty::resume`] or [`Pty::terminate`], which take that lock. It may call
+    /// `Pty::resize`, and so may `output`.
+    ///
+    /// A size still waiting when the child exits arrives before `on_exit`. None arrives after it,
+    /// so a consumer resizes the terminal of an ended child itself.
+    fn resized(&mut self, cols: usize, rows: usize) {
+        let _ = (cols, rows);
+    }
 }
 
 /// What a [`RawSink`] answers after each chunk: the only backpressure a Raw mode pty has.
@@ -261,7 +289,8 @@ impl From<portable_pty::ExitStatus> for Exit {
 /// Three threads run for it:
 /// - one reads the child's output into the session, or the [`RawSink`];
 /// - one pumps the session every [`Options::pump_every`], hands its events to the consumer, and
-///   watches for the child's exit (in Raw mode it only ticks and watches);
+///   watches for the child's exit (in Raw mode it ticks, watches, and can hand the sink a
+///   [size](RawSink::resized));
 /// - one writes to the child: the engine's replies and the consumer's [`write`](Pty::write)s, in the
 ///   order they were handed over. A write therefore never blocks the reader or the pump.
 ///
@@ -318,14 +347,8 @@ impl DeferredResize {
     /// Where in `bytes` the next [`REPAINT_START`] begins, `0` when it began in an earlier read.
     fn find_repaint(&mut self, bytes: &[u8]) -> Option<usize> {
         for (i, &byte) in bytes.iter().enumerate() {
-            if byte == REPAINT_START[self.matched] {
-                self.matched += 1;
-                if self.matched == REPAINT_START.len() {
-                    self.matched = 0;
-                    return Some((i + 1).saturating_sub(REPAINT_START.len()));
-                }
-            } else {
-                self.matched = usize::from(byte == REPAINT_START[0]);
+            if completes(REPAINT_START, &mut self.matched, byte) {
+                return Some((i + 1).saturating_sub(REPAINT_START.len()));
             }
         }
         None
@@ -335,6 +358,101 @@ impl DeferredResize {
     fn overdue(&self) -> bool {
         self.pending
             .is_some_and(|(_, since)| since.elapsed() >= REPAINT_WAIT)
+    }
+}
+
+fn completes(sequence: &[u8], matched: &mut usize, byte: u8) -> bool {
+    if byte == sequence[*matched] {
+        *matched += 1;
+    } else {
+        *matched = usize::from(byte == sequence[0]);
+    }
+    let complete = *matched == sequence.len();
+    if complete {
+        *matched = 0;
+    }
+    complete
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TakeSize {
+    AtRepaint,
+    AtOnce,
+}
+
+struct WaitingSizes {
+    take: TakeSize,
+    sizes: VecDeque<((usize, usize), Instant)>,
+    hide_matched: usize,
+    home_matched: usize,
+    closed: bool,
+}
+
+impl WaitingSizes {
+    fn new(take: TakeSize) -> Self {
+        WaitingSizes {
+            take,
+            sizes: VecDeque::new(),
+            hide_matched: 0,
+            home_matched: 0,
+            closed: false,
+        }
+    }
+
+    fn push(&mut self, size: (usize, usize)) {
+        if self.closed {
+            return;
+        }
+        if self.sizes.is_empty() {
+            self.hide_matched = 0;
+            self.home_matched = 0;
+        }
+        self.sizes.push_back((size, Instant::now()));
+    }
+
+    fn find_point(&mut self, bytes: &[u8]) -> Option<usize> {
+        if self.take == TakeSize::AtOnce || self.sizes.is_empty() {
+            return None;
+        }
+        for (i, &byte) in bytes.iter().enumerate() {
+            let hide = completes(CURSOR_HIDE, &mut self.hide_matched, byte);
+            let home = completes(REPAINT_START, &mut self.home_matched, byte);
+            if hide || home {
+                let point = if hide { CURSOR_HIDE } else { REPAINT_START };
+                return Some((i + 1).saturating_sub(point.len()));
+            }
+        }
+        None
+    }
+
+    fn take(&mut self, count: usize) -> Vec<(usize, usize)> {
+        let count = count.min(self.sizes.len());
+        self.sizes.drain(..count).map(|(size, _)| size).collect()
+    }
+
+    fn take_due(&mut self, reading_paused: bool) -> Vec<(usize, usize)> {
+        let due = match self.take {
+            TakeSize::AtOnce => self.sizes.len(),
+            TakeSize::AtRepaint if reading_paused => 0,
+            TakeSize::AtRepaint => self
+                .sizes
+                .iter()
+                .take_while(|(_, since)| since.elapsed() >= REPAINT_WAIT)
+                .count(),
+        };
+        self.take(due)
+    }
+
+    fn restart_the_bound(&mut self) {
+        let now = Instant::now();
+        for (_, since) in &mut self.sizes {
+            *since = now;
+        }
+    }
+
+    fn close(&mut self) -> Vec<(usize, usize)> {
+        self.closed = true;
+        self.take(self.sizes.len())
     }
 }
 
@@ -351,6 +469,53 @@ struct Raw {
     state: Mutex<RawState>,
     /// Wakes a paused reader: on [`Pty::resume`], at exit, and when the sink is ended.
     wake: Condvar,
+    waiting: Mutex<WaitingSizes>,
+    asking: Mutex<()>,
+}
+
+impl Raw {
+    fn new(sink: Box<dyn RawSink>, take: TakeSize) -> Self {
+        Raw {
+            state: Mutex::new(RawState {
+                sink,
+                paused: false,
+                draining: false,
+                ended: false,
+            }),
+            wake: Condvar::new(),
+            waiting: Mutex::new(WaitingSizes::new(take)),
+            asking: Mutex::new(()),
+        }
+    }
+
+    fn release(&self, change: impl FnOnce(&mut RawState)) {
+        let mut state = lock(&self.state);
+        if state.reading_paused() {
+            lock(&self.waiting).restart_the_bound();
+        }
+        change(&mut state);
+        drop(state);
+        self.wake.notify_all();
+    }
+
+    fn hand_over_due_sizes(&self) {
+        let mut state = match self.state.try_lock() {
+            Ok(state) => state,
+            Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+            Err(TryLockError::WouldBlock) => return,
+        };
+        let due = lock(&self.waiting).take_due(state.reading_paused());
+        state.hand_over_sizes(due);
+    }
+
+    fn end(&self) {
+        let mut state = lock(&self.state);
+        let last = lock(&self.waiting).close();
+        state.hand_over_sizes(last);
+        state.ended = true;
+        drop(state);
+        self.wake.notify_all();
+    }
 }
 
 struct RawState {
@@ -361,6 +526,18 @@ struct RawState {
     draining: bool,
     /// `on_exit` is about to run: nothing more reaches the sink.
     ended: bool,
+}
+
+impl RawState {
+    fn reading_paused(&self) -> bool {
+        self.paused && !self.draining
+    }
+
+    fn hand_over_sizes(&mut self, sizes: Vec<(usize, usize)>) {
+        for (cols, rows) in sizes {
+            self.sink.resized(cols, rows);
+        }
+    }
 }
 
 /// The child, and whether it has been reaped. After a Unix reap its pid can be reused by an
@@ -388,7 +565,10 @@ const DRAIN_AFTER_EXIT: Duration = Duration::from_millis(500);
 /// What a console's repaint opens with: the cursor going home.
 const REPAINT_START: &[u8] = b"\x1b[H";
 
-/// How long a deferred engine resize waits for a repaint before it is applied anyway.
+const CURSOR_HIDE: &[u8] = b"\x1b[?25l";
+
+/// How long a waiting size, the engine's or a Raw mode sink's, waits for a repaint before it is
+/// handed over anyway.
 const REPAINT_WAIT: Duration = Duration::from_millis(500);
 
 /// How long the reader must sit in one `read` before a held slave is closed at exit.
@@ -440,15 +620,12 @@ impl Pty {
         on_exit: impl FnOnce(Exit) + Send + 'static,
     ) -> std::io::Result<Pty> {
         let size = pty_size(usize::from(cols), usize::from(rows));
-        let target = Target::Raw(Arc::new(Raw {
-            state: Mutex::new(RawState {
-                sink: Box::new(sink),
-                paused: false,
-                draining: false,
-                ended: false,
-            }),
-            wake: Condvar::new(),
-        }));
+        let take = if cfg!(windows) {
+            TakeSize::AtRepaint
+        } else {
+            TakeSize::AtOnce
+        };
+        let target = Target::Raw(Arc::new(Raw::new(Box::new(sink), take)));
         start(command, size, target, options, |_| {}, on_exit)
     }
 
@@ -473,8 +650,7 @@ impl Pty {
     /// Does nothing when reading is not paused, or in frame mode.
     pub fn resume(&self) {
         if let Target::Raw(raw) = &self.target {
-            lock(&raw.state).paused = false;
-            raw.wake.notify_all();
+            raw.release(|state| state.paused = false);
         }
     }
 }
@@ -608,7 +784,8 @@ impl Pty {
     /// one asked for. After the child has exited only the session is
     /// resized. A drag that ends here back at the child's size is signalled as in
     /// [`Pty::resize_child`]. In [Raw mode](Pty::spawn_raw) there is no engine: the child is told
-    /// `cols` × `rows` as asked, and that is returned.
+    /// `cols` × `rows` as asked, and that is returned. The consumer's own terminal takes the size
+    /// later, when the sink's [`resized`](RawSink::resized) is called with it.
     ///
     /// **On Windows the engine can take the size later than this call returns.** Unless the size
     /// removes rows or the cursor is above the last row, the pseudo-terminal is resized first and
@@ -618,7 +795,9 @@ impl Pty {
     pub fn resize(&self, cols: usize, rows: usize) -> (usize, usize) {
         let (session, deferred) = match &self.target {
             Target::Frame(session, deferred) => (session, deferred),
-            Target::Raw(_) => {
+            Target::Raw(raw) => {
+                let _asking = lock(&raw.asking);
+                lock(&raw.waiting).push((cols, rows));
                 self.tell_child((cols, rows));
                 return (cols, rows);
             }
@@ -744,8 +923,7 @@ impl Pty {
     /// until the exit, since on macOS the child cannot finish exiting while its output is unread.
     pub fn terminate(&self) {
         if let Target::Raw(raw) = &self.target {
-            lock(&raw.state).draining = true;
-            raw.wake.notify_all();
+            raw.release(|state| state.draining = true);
         }
         let mut state = lock(&self.child);
         if !state.exited {
@@ -889,8 +1067,6 @@ fn feed(target: &Target, input: &Input, on_output: &mut Option<OnOutput>, bytes:
     }
 }
 
-/// Hand `bytes` to the sink, then wait while it has paused reading — until a resume, or until
-/// the child's exit releases the pause so the rest of the output can be drained.
 fn feed_raw(raw: &Raw, on_output: &mut Option<OnOutput>, bytes: &[u8]) -> bool {
     let mut state = lock(&raw.state);
     if state.ended {
@@ -898,6 +1074,38 @@ fn feed_raw(raw: &Raw, on_output: &mut Option<OnOutput>, bytes: &[u8]) -> bool {
     }
     if bytes.is_empty() {
         return true;
+    }
+    let (point, sizes_at_the_point) = {
+        let mut waiting = lock(&raw.waiting);
+        (waiting.find_point(bytes), waiting.sizes.len())
+    };
+    let Some(point) = point else {
+        let due = lock(&raw.waiting).take_due(false);
+        state.hand_over_sizes(due);
+        drop(hand_over_output(raw, state, on_output, bytes));
+        return true;
+    };
+    let (before, rest) = bytes.split_at(point);
+    let mut state = hand_over_output(raw, state, on_output, before);
+    if state.ended {
+        return false;
+    }
+    let sizes = lock(&raw.waiting).take(sizes_at_the_point);
+    state.hand_over_sizes(sizes);
+    drop(hand_over_output(raw, state, on_output, rest));
+    true
+}
+
+/// Hand `bytes` to the sink, then wait while it has paused reading — until a resume, or until
+/// the child's exit releases the pause so the rest of the output can be drained.
+fn hand_over_output<'a>(
+    raw: &'a Raw,
+    mut state: MutexGuard<'a, RawState>,
+    on_output: &mut Option<OnOutput>,
+    bytes: &[u8],
+) -> MutexGuard<'a, RawState> {
+    if bytes.is_empty() {
+        return state;
     }
     if let Some(on_output) = on_output.as_mut() {
         on_output(bytes);
@@ -911,7 +1119,7 @@ fn feed_raw(raw: &Raw, on_output: &mut Option<OnOutput>, bytes: &[u8]) -> bool {
             .wait(state)
             .unwrap_or_else(|poisoned| poisoned.into_inner());
     }
-    true
+    state
 }
 
 /// Feed `bytes` and hand the replies they produced to the writer.
@@ -974,7 +1182,7 @@ impl Pump {
         let mut next_pump = Instant::now() + self.period;
         let mut exit = loop {
             thread::sleep(tick);
-            self.apply_overdue_resize();
+            self.hand_over_due_resize();
             if Instant::now() >= next_pump {
                 self.pump(on_event);
                 next_pump = Instant::now() + self.period;
@@ -989,11 +1197,11 @@ impl Pump {
         // reaches EOF, instead of the drain waiting out its full bound.
         // A paused Raw reader is released before the pseudo-terminal closes.
         if let Target::Raw(raw) = &self.target {
-            lock(&raw.state).draining = true;
-            raw.wake.notify_all();
+            raw.release(|state| state.draining = true);
         }
         lock(&self.input).take();
-        drop(lock(&self.master).take());
+        let master = lock(&self.master).take();
+        drop(master);
         let deadline = Instant::now() + DRAIN_AFTER_EXIT;
         if let Some(slave) = self.held_slave.take() {
             self.wait_until_the_reader_is_idle(deadline);
@@ -1014,10 +1222,7 @@ impl Pump {
                 };
                 pumped.events.into_iter().for_each(&mut *on_event);
             }
-            Target::Raw(raw) => {
-                lock(&raw.state).ended = true;
-                raw.wake.notify_all();
-            }
+            Target::Raw(raw) => raw.end(),
         }
         on_exit(exit);
     }
@@ -1039,15 +1244,17 @@ impl Pump {
         }
     }
 
-    /// Give the engine a deferred size no repaint has come for.
-    fn apply_overdue_resize(&self) {
-        if let Target::Frame(session, deferred) = &self.target
-            && lock(deferred).overdue()
-        {
-            let mut session = lock(session);
-            if lock(deferred).overdue() {
-                apply_deferred(&mut session, deferred);
+    fn hand_over_due_resize(&self) {
+        match &self.target {
+            Target::Frame(session, deferred) => {
+                if lock(deferred).overdue() {
+                    let mut session = lock(session);
+                    if lock(deferred).overdue() {
+                        apply_deferred(&mut session, deferred);
+                    }
+                }
             }
+            Target::Raw(raw) => raw.hand_over_due_sizes(),
         }
     }
 
@@ -1198,6 +1405,8 @@ fn io_error(e: anyhow::Error) -> std::io::Error {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Weak;
+
     use super::*;
 
     fn watching() -> StartupQuery {
@@ -1234,6 +1443,71 @@ mod tests {
         assert_eq!(d.find_repaint(b"[2H"), None);
         let mut d = DeferredResize::default();
         assert_eq!(d.find_repaint(b"\x1b\x1b[H"), Some(1));
+    }
+
+    fn waiting(take: TakeSize) -> WaitingSizes {
+        let mut waiting = WaitingSizes::new(take);
+        waiting.push((100, 30));
+        waiting
+    }
+
+    #[test]
+    fn a_raw_size_is_taken_at_the_cursor_hide_or_the_cursor_home() {
+        let find = |bytes: &[u8]| waiting(TakeSize::AtRepaint).find_point(bytes);
+        assert_eq!(
+            find(b"old\r\x1b[8;30;100t\x1b[?25l\x1b[30;1H\n\x1b[Hrow"),
+            Some(15),
+            "the hide comes before the owed scroll and the repaint"
+        );
+        assert_eq!(find(b"old\r\x1b[30;1H\n\x1b[Hrow"), Some(12));
+        assert_eq!(find(b"old\x1b[Hrow\x1b[?25l"), Some(3));
+        assert_eq!(find(b"plain \x1b[K\x1b[2J\x1b[?25h\x1b[?2l text"), None);
+    }
+
+    #[test]
+    fn a_raw_size_point_split_across_reads_is_still_found() {
+        for point in [&b"\x1b[?25l"[..], b"\x1b[H"] {
+            for split in 1..point.len() {
+                let mut waiting = waiting(TakeSize::AtRepaint);
+                let first = [b"old", &point[..split]].concat();
+                assert_eq!(waiting.find_point(&first), None, "{point:?} at {split}");
+                assert_eq!(
+                    waiting.find_point(&point[split..]),
+                    Some(0),
+                    "{point:?} at {split}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_broken_raw_size_point_is_not_found_across_reads() {
+        let mut waiting = waiting(TakeSize::AtRepaint);
+        assert_eq!(waiting.find_point(b"\x1b[?2"), None);
+        assert_eq!(waiting.find_point(b"5h"), None);
+        assert_eq!(waiting.find_point(b"\x1b[?25"), None);
+        assert_eq!(waiting.find_point(b"\x1b[?25l"), Some(0));
+    }
+
+    #[test]
+    fn only_output_after_the_request_is_searched_for_the_raw_size_point() {
+        let mut waiting = WaitingSizes::new(TakeSize::AtRepaint);
+        assert_eq!(waiting.find_point(b"\x1b[Hrow\x1b[?2"), None);
+        waiting.push((100, 30));
+        assert_eq!(waiting.find_point(b"5l"), None);
+        assert_eq!(waiting.find_point(b"row\x1b[?2"), None);
+        assert_eq!(waiting.take(1), [(100, 30)]);
+        waiting.push((90, 20));
+        assert_eq!(waiting.find_point(b"5l"), None);
+        assert_eq!(waiting.find_point(b"row\x1b[H"), Some(3));
+    }
+
+    #[test]
+    fn a_size_asked_for_after_the_end_is_not_kept() {
+        let mut waiting = waiting(TakeSize::AtOnce);
+        assert_eq!(waiting.close(), [(100, 30)]);
+        waiting.push((90, 20));
+        assert_eq!(waiting.take_due(false), []);
     }
 
     #[test]
@@ -1388,15 +1662,7 @@ mod tests {
             }
         }
         let target = if raw {
-            Target::Raw(Arc::new(Raw {
-                state: Mutex::new(RawState {
-                    sink: Box::new(Discard),
-                    paused: false,
-                    draining: false,
-                    ended: false,
-                }),
-                wake: Condvar::new(),
-            }))
+            Target::Raw(Arc::new(Raw::new(Box::new(Discard), TakeSize::AtOnce)))
         } else {
             Target::Frame(
                 Arc::new(Mutex::new(Session::new(justerm_core::Engine::new(80, 24)))),
@@ -1457,6 +1723,390 @@ mod tests {
             let exit = exit_after(std::io::ErrorKind::Interrupted, raw);
             assert_eq!(exit.read_error, None, "raw: {raw}");
         }
+    }
+
+    #[derive(Debug, Clone, PartialEq)]
+    enum Heard {
+        Output(String),
+        Size(usize, usize),
+        Exit,
+    }
+
+    #[derive(Clone, Default)]
+    struct Listener {
+        heard: Arc<Mutex<Vec<Heard>>>,
+        pause_on: Option<&'static str>,
+        panic_on: Option<&'static str>,
+        busy: Arc<Mutex<()>>,
+    }
+
+    impl Listener {
+        fn pausing_on(chunk: &'static str) -> Self {
+            Listener {
+                pause_on: Some(chunk),
+                ..Listener::default()
+            }
+        }
+
+        fn heard(&self) -> Vec<Heard> {
+            lock(&self.heard).clone()
+        }
+
+        fn hears(&self, wanted: &[Heard]) {
+            let start = Instant::now();
+            while self.heard() != wanted && start.elapsed() < Duration::from_secs(5) {
+                thread::sleep(Duration::from_millis(2));
+            }
+            assert_eq!(self.heard(), wanted);
+        }
+    }
+
+    impl RawSink for Listener {
+        fn output(&mut self, bytes: &[u8]) -> Flow {
+            let text = String::from_utf8_lossy(bytes).into_owned();
+            let pause = self.pause_on == Some(text.as_str());
+            let panics = self.panic_on == Some(text.as_str());
+            lock(&self.heard).push(Heard::Output(text));
+            drop(lock(&self.busy));
+            assert!(!panics, "the sink was told to panic");
+            if pause { Flow::Pause } else { Flow::Continue }
+        }
+
+        fn resized(&mut self, cols: usize, rows: usize) {
+            lock(&self.heard).push(Heard::Size(cols, rows));
+        }
+    }
+
+    struct Script {
+        chunks: mpsc::Receiver<&'static str>,
+        inner: Box<dyn Read + Send>,
+    }
+
+    impl Read for Script {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            match self.chunks.recv() {
+                Ok(chunk) => {
+                    buf[..chunk.len()].copy_from_slice(chunk.as_bytes());
+                    Ok(chunk.len())
+                }
+                Err(_) => self.inner.read(buf),
+            }
+        }
+    }
+
+    fn output(text: &str) -> Heard {
+        Heard::Output(text.to_owned())
+    }
+
+    fn scripted(
+        sink: &Listener,
+        take: TakeSize,
+        options: Options,
+    ) -> (Pty, mpsc::Sender<&'static str>) {
+        let (chunks, script) = mpsc::channel();
+        let heard = Arc::clone(&sink.heard);
+        let pty = start_with(
+            Command::new(if cfg!(windows) { "cmd.exe" } else { "cat" }),
+            pty_size(80, 24),
+            Target::Raw(Arc::new(Raw::new(Box::new(sink.clone()), take))),
+            options,
+            move |inner| {
+                Box::new(Script {
+                    chunks: script,
+                    inner,
+                })
+            },
+            |_| {},
+            move |_| lock(&heard).push(Heard::Exit),
+        )
+        .expect("spawn");
+        chunks.send("start").unwrap();
+        sink.hears(&[output("start")]);
+        lock(&sink.heard).clear();
+        (pty, chunks)
+    }
+
+    #[test]
+    fn a_raw_size_is_handed_over_between_the_output_before_the_point_and_the_rest() {
+        let sink = Listener::default();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let options = Options {
+            on_output: Some(Box::new({
+                let seen = Arc::clone(&seen);
+                move |bytes| lock(&seen).push(String::from_utf8_lossy(bytes).into_owned())
+            })),
+            ..Options::default()
+        };
+        let (pty, chunks) = scripted(&sink, TakeSize::AtRepaint, options);
+        assert_eq!(pty.resize(100, 30), (100, 30));
+        assert_eq!(pty.resize(90, 20), (90, 20));
+        chunks.send("before").unwrap();
+        chunks.send("old\x1b[?25l\n\x1b[Hnew").unwrap();
+        chunks.send("\x1b[Hafter").unwrap();
+        sink.hears(&[
+            output("before"),
+            output("old"),
+            Heard::Size(100, 30),
+            Heard::Size(90, 20),
+            output("\x1b[?25l\n\x1b[Hnew"),
+            output("\x1b[Hafter"),
+        ]);
+        assert_eq!(
+            *lock(&seen),
+            [
+                "start",
+                "before",
+                "old",
+                "\x1b[?25l\n\x1b[Hnew",
+                "\x1b[Hafter"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_point_at_the_start_of_a_read_hands_no_empty_output_over() {
+        let sink = Listener::default();
+        let (pty, chunks) = scripted(&sink, TakeSize::AtRepaint, Options::default());
+        pty.resize(100, 30);
+        chunks.send("\x1b[Hnew").unwrap();
+        sink.hears(&[Heard::Size(100, 30), output("\x1b[Hnew")]);
+    }
+
+    #[test]
+    fn a_pause_answered_just_before_the_point_holds_the_size_and_the_rest() {
+        let sink = Listener::pausing_on("old");
+        let (pty, chunks) = scripted(&sink, TakeSize::AtRepaint, Options::default());
+        pty.resize(100, 30);
+        chunks.send("old\x1b[Hnew").unwrap();
+        sink.hears(&[output("old")]);
+        thread::sleep(REPAINT_WAIT + Duration::from_millis(200));
+        assert_eq!(sink.heard(), [output("old")]);
+        pty.resize(90, 20);
+        pty.resume();
+        chunks.send("\x1b[Hnewer").unwrap();
+        sink.hears(&[
+            output("old"),
+            Heard::Size(100, 30),
+            output("\x1b[Hnew"),
+            Heard::Size(90, 20),
+            output("\x1b[Hnewer"),
+        ]);
+    }
+
+    #[test]
+    fn a_raw_size_no_repaint_answers_arrives_within_the_bound() {
+        let sink = Listener::default();
+        let (pty, chunks) = scripted(&sink, TakeSize::AtRepaint, Options::default());
+        let asked = Instant::now();
+        pty.resize(100, 30);
+        chunks.send("plain").unwrap();
+        sink.hears(&[output("plain"), Heard::Size(100, 30)]);
+        let waited = asked.elapsed();
+        assert!(waited >= REPAINT_WAIT, "{waited:?}");
+        assert!(waited < REPAINT_WAIT * 2, "{waited:?}");
+    }
+
+    #[test]
+    fn a_pause_does_not_use_up_the_bound() {
+        let sink = Listener::pausing_on("old");
+        let (pty, chunks) = scripted(&sink, TakeSize::AtRepaint, Options::default());
+        chunks.send("old").unwrap();
+        sink.hears(&[output("old")]);
+        pty.resize(100, 30);
+        thread::sleep(REPAINT_WAIT + Duration::from_millis(200));
+        assert_eq!(sink.heard(), [output("old")]);
+        pty.resume();
+        thread::sleep(REPAINT_WAIT / 2);
+        assert_eq!(sink.heard(), [output("old")]);
+        chunks.send("\x1b[Hnew").unwrap();
+        sink.hears(&[output("old"), Heard::Size(100, 30), output("\x1b[Hnew")]);
+    }
+
+    #[test]
+    fn a_resume_with_no_pause_does_not_extend_the_bound() {
+        let sink = Listener::default();
+        let (pty, _chunks) = scripted(&sink, TakeSize::AtRepaint, Options::default());
+        pty.resize(100, 30);
+        let asked = Instant::now();
+        while asked.elapsed() < REPAINT_WAIT * 2 {
+            pty.resume();
+            thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(sink.heard(), [Heard::Size(100, 30)]);
+    }
+
+    #[test]
+    fn a_raw_size_waiting_at_the_exit_arrives_before_it_and_none_after() {
+        let sink = Listener::default();
+        let (pty, chunks) = scripted(&sink, TakeSize::AtRepaint, Options::default());
+        pty.resize(100, 30);
+        pty.terminate();
+        chunks.send("last").unwrap();
+        sink.hears(&[output("last"), Heard::Size(100, 30), Heard::Exit]);
+        assert_eq!(pty.resize(90, 20), (90, 20));
+        thread::sleep(REPAINT_WAIT + Duration::from_millis(200));
+        assert_eq!(
+            sink.heard(),
+            [output("last"), Heard::Size(100, 30), Heard::Exit]
+        );
+    }
+
+    #[test]
+    fn without_a_repaint_to_wait_for_a_raw_size_arrives_at_once() {
+        let sink = Listener::pausing_on("old");
+        let options = Options {
+            pump_every: Duration::from_secs(3600),
+            ..Options::default()
+        };
+        let (pty, chunks) = scripted(&sink, TakeSize::AtOnce, options);
+        let asked = Instant::now();
+        pty.resize(100, 30);
+        pty.resize(90, 20);
+        sink.hears(&[Heard::Size(100, 30), Heard::Size(90, 20)]);
+        assert!(asked.elapsed() < REPAINT_WAIT, "{:?}", asked.elapsed());
+        lock(&sink.heard).clear();
+        chunks.send("old").unwrap();
+        sink.hears(&[output("old")]);
+        pty.resize(70, 10);
+        sink.hears(&[output("old"), Heard::Size(70, 10)]);
+    }
+
+    #[test]
+    fn without_a_repaint_to_wait_for_a_raw_size_arrives_before_the_next_output() {
+        let options = Options {
+            pump_every: Duration::from_secs(3600),
+            ..Options::default()
+        };
+        let sink = Listener::default();
+        let (pty, chunks) = scripted(&sink, TakeSize::AtOnce, options);
+        for _ in 0..10 {
+            pty.resize(100, 30);
+            chunks.send("old\x1b[Hnew").unwrap();
+            sink.hears(&[Heard::Size(100, 30), output("old\x1b[Hnew")]);
+            lock(&sink.heard).clear();
+        }
+    }
+
+    #[test]
+    fn a_sink_busy_in_its_output_does_not_hold_the_tick_while_a_size_waits() {
+        let sink = Listener::default();
+        let ticks = Arc::new(AtomicUsize::new(0));
+        let options = Options {
+            on_tick: Some(Box::new({
+                let ticks = Arc::clone(&ticks);
+                move |_| {
+                    ticks.fetch_add(1, Ordering::SeqCst);
+                }
+            })),
+            ..Options::default()
+        };
+        let (pty, chunks) = scripted(&sink, TakeSize::AtOnce, options);
+        let busy = lock(&sink.busy);
+        chunks.send("slow").unwrap();
+        sink.hears(&[output("slow")]);
+        pty.resize(100, 30);
+        thread::sleep(Duration::from_millis(100));
+        let before = ticks.load(Ordering::SeqCst);
+        thread::sleep(Duration::from_millis(300));
+        assert!(ticks.load(Ordering::SeqCst) > before);
+        drop(busy);
+        sink.hears(&[output("slow"), Heard::Size(100, 30)]);
+    }
+
+    #[test]
+    fn a_raw_size_still_arrives_within_the_bound_after_the_sink_panicked() {
+        let sink = Listener {
+            panic_on: Some("boom"),
+            ..Listener::default()
+        };
+        let (pty, chunks) = scripted(&sink, TakeSize::AtRepaint, Options::default());
+        chunks.send("boom").unwrap();
+        sink.hears(&[output("boom")]);
+        pty.resize(100, 30);
+        sink.hears(&[output("boom"), Heard::Size(100, 30)]);
+    }
+
+    struct WatchedMaster {
+        inner: Box<dyn MasterPty + Send>,
+        master: Weak<Mutex<Option<Box<dyn MasterPty + Send>>>>,
+        closed_with_the_lock_free: mpsc::Sender<bool>,
+    }
+
+    impl Drop for WatchedMaster {
+        fn drop(&mut self) {
+            let free = self.master.upgrade().is_some_and(|m| m.try_lock().is_ok());
+            let _ = self.closed_with_the_lock_free.send(free);
+        }
+    }
+
+    impl MasterPty for WatchedMaster {
+        fn resize(&self, size: PtySize) -> anyhow::Result<()> {
+            self.inner.resize(size)
+        }
+
+        fn get_size(&self) -> anyhow::Result<PtySize> {
+            self.inner.get_size()
+        }
+
+        fn try_clone_reader(&self) -> anyhow::Result<Box<dyn Read + Send>> {
+            self.inner.try_clone_reader()
+        }
+
+        fn take_writer(&self) -> anyhow::Result<Box<dyn Write + Send>> {
+            self.inner.take_writer()
+        }
+
+        #[cfg(unix)]
+        fn process_group_leader(&self) -> Option<libc::pid_t> {
+            self.inner.process_group_leader()
+        }
+
+        #[cfg(unix)]
+        fn as_raw_fd(&self) -> Option<std::os::fd::RawFd> {
+            self.inner.as_raw_fd()
+        }
+
+        #[cfg(unix)]
+        fn tty_name(&self) -> Option<PathBuf> {
+            self.inner.tty_name()
+        }
+    }
+
+    #[test]
+    fn the_pseudo_terminal_closes_with_its_lock_free() {
+        let sink = Listener::default();
+        let (pty, chunks) = scripted(&sink, TakeSize::AtRepaint, Options::default());
+        let (closed, was_free) = mpsc::channel();
+        {
+            let mut master = lock(&pty.master);
+            let inner = master.take().unwrap();
+            *master = Some(Box::new(WatchedMaster {
+                inner,
+                master: Arc::downgrade(&pty.master),
+                closed_with_the_lock_free: closed,
+            }));
+        }
+        drop(chunks);
+        pty.terminate();
+        assert_eq!(was_free.recv_timeout(Duration::from_secs(20)), Ok(true));
+    }
+
+    #[test]
+    fn a_raw_size_is_not_handed_over_until_the_child_was_told_the_one_before_it() {
+        let sink = Listener::default();
+        let (pty, _chunks) = scripted(&sink, TakeSize::AtOnce, Options::default());
+        thread::scope(|s| {
+            let the_child_cannot_be_told = lock(&pty.master);
+            s.spawn(|| pty.resize(100, 30));
+            sink.hears(&[Heard::Size(100, 30)]);
+            s.spawn(|| pty.resize(90, 20));
+            thread::sleep(Duration::from_millis(200));
+            assert_eq!(sink.heard(), [Heard::Size(100, 30)]);
+            drop(the_child_cannot_be_told);
+        });
+        sink.hears(&[Heard::Size(100, 30), Heard::Size(90, 20)]);
+        let child = lock(&pty.master).as_ref().unwrap().get_size().unwrap();
+        assert_eq!((child.cols, child.rows), (90, 20));
     }
 
     #[test]

@@ -9,11 +9,13 @@ GLOSSARY "Raw mode"). Three threads run for it:
 - **reader:** reads the child's output (64 KiB per read), runs the decoder and the observer, and
   feeds the Session (handing the replies that feed produced to the writer at once) or the sink;
 - **pump:** every `pump_every` runs the tick and pumps the Session, hands its events to the
-  consumer, writes back replies something else queued, and polls for the child's exit;
+  consumer, writes back replies something else queued, hands over a size that has waited long enough
+  (to the engine, or in Raw mode to the sink), and polls for the child's exit;
 - **writer:** the only thread that writes to the child — the engine's replies and the consumer's
   `Pty::write`s, in hand-over order, through the encoder.
 
-`Pty::resize` resizes the Session, then the pseudo-terminal to the size the engine adopted;
+`Pty::resize` resizes the Session, then the pseudo-terminal to the size the engine adopted (in Raw mode
+it tells the pseudo-terminal, and the sink hears the size through `RawSink::resized`);
 `Pty::resize_screen` and `Pty::resize_child` are its two halves, called apart. The
 consumer keeps the policy: the command, the encoding (`Options::decoder` / `Options::encoder`), the
 pace (`Options::pump_every`, default 16 ms), and what to do on each chunk and tick
@@ -31,7 +33,8 @@ OS call in the family lives here.
   macOS held-slave refinement), its #1060 amendment P1–P3 (a Raw pty answers its ConPTY's
   start-up query from a consumer-supplied cursor, recognised behind DEC private mode settings), and
   its #1094 amendment S1–S3 (the screen and the child resize apart; a drag back to the child's size
-  is still signalled).
+  is still signalled), its #1104 amendment S4 (a Windows resize can wait for the repaint), and its
+  #1122 amendment S5–S7 (a Raw mode sink is told when to take a size).
 - [ADR-0030 — which directory owns what](../../adr/0030-which-directory-owns-what.md) — the
   `justerm-pty/` row and its 2026-10-12 re-open note.
 - `docs/architecture.md` §Cadence — the timer paces frames only; replies and exit detection are off it.
@@ -79,7 +82,8 @@ that took them.
 - **Resize is engine first, then the pty at the adopted size**, except the Windows case below. The engine widens a too-narrow width to
   its minimum; telling the child the requested width would make the two disagree, so the child is
   told the adopted one. The Session stays locked until the pty has its size, so two racing resizes
-  cannot split. In Raw mode there is no engine: the child is told the size as asked. `pty_size`
+  cannot split. In Raw mode there is no engine: the child is told the size as asked, and the sink's
+  terminal takes it later (**Raw mode**, below). `pty_size`
   saturates both axes at `u16::MAX`. On Windows that is still too wide past 32767: `portable-pty`
   0.9.0 casts each axis `as i16` for the ConPTY (`win/conpty.rs`, read at #1094), the resize fails,
   and the error is dropped, so the child keeps its old size. No UI produces such a width.
@@ -106,7 +110,7 @@ that took them.
     microsoft/terminal `0c98216`).
   - **`REPAINT_WAIT` is the bound for a repaint that does not come** (500 ms, far above the 40 ms
     measured), counted from the first size not yet applied: two resizes with no gap can produce no
-    bytes for the first. `Pump::apply_overdue_resize` applies it, and the exit path applies what is
+    bytes for the first. `Pump::hand_over_due_resize` applies it, and the exit path applies what is
     still waiting. Another `Pty::resize` replaces the size; `Pty::resize_screen` drops it;
     `Pty::resize_child` tells it.
   - **The rule rests on conhost's repaint opening with `ESC[H`**, measured on the system conhost.
@@ -205,8 +209,56 @@ that took them.
   `draining` and wakes the reader, so a child that exits while the sink has paused is still drained
   before `on_exit`; then `ended` is set under the same lock the reader checks. The release comes first
   because `ClosePseudoConsole` may write a last frame to the output pipe, and Microsoft documents that
-  it can then wait indefinitely if nobody drains the pipe — on the pump thread, with the master lock
-  held.
+  it can then wait indefinitely if nobody drains the pipe — on the pump thread. The master is taken
+  out of its lock before it is dropped (#1122): a sink may call `Pty::resize` from `output`, and one
+  waiting there for the master lock would be the reader that has to drain the pipe. No deadlock was
+  seen with the lock held either (build 26300, 5 terminations of a sink that resizes on every
+  `output`, each reported within 34 ms), so `the_pseudo_terminal_closes_with_its_lock_free` asserts
+  the lock, not the deadlock.
+- **The sink is told when its terminal takes a size** (#1122, S5–S7). After a `ResizePseudoConsole`,
+  conhost first sends output laid out for the old size, then the scroll it still owed, then the
+  repaint. In one recorded run 23,336 bytes came before the repaint. A terminal already at the new
+  size does not scroll for them, and the repaint overwrites rows that never reached the history.
+  - **The point is the first `ESC[?25l` or `ESC[H` after the request** (`WaitingSizes::find_point`).
+    Conhost opens the repaint with the cursor hide: taller
+    `ESC[8;48;120t ESC[?25l ESC[48;1H LF ESC[H`, shorter `ESC[?25l ESC[8;32;120t ESC[32;1H LF ESC[H`
+    (Windows 11 build 26300). In 1,634 recorded repaints the hide came between the request and
+    `ESC[H` in 1,619; in the other 15 the request fell after the hide, and `ESC[H` is the point.
+    `feed_raw` hands over the bytes before it, the sizes, then the rest. A sequence split across two
+    reads is acted on at the start of the second; the first part draws nothing.
+  - **`ESC[H` alone is not enough.** The owed scroll is `ESC[<rows>;1H LF`, on the console's new last
+    row, which is mid-screen on a terminal that is still taller. And before the first paint the
+    repaint has no `ESC[H` ahead of its rows: `ESC[?25l ESC[8;40;120t`, then forty `ESC[K CRLF`, then
+    `ESC[H` (build 26300). With the hide taken out of the rule, a grow from 80x24 to 120x40 there put
+    16 blank rows in the history.
+  - **Every size waiting at the point is handed over, in order.** A size asked for while the sink has
+    paused at the point waits for the next one: the rest of that chunk was read before it was asked
+    for. `feed_raw` counts the sizes when it finds the point, for that reason.
+  - **`REPAINT_WAIT` bounds each size on its own**, from its own request. `Raw::release` restarts it when
+    a pause ends, and only then, so a consumer that calls `Pty::resume` with nothing paused does not
+    push it back. The reader and the pump both hand over a size that is due.
+  - **Where there is no repaint, a size is due at once** (`TakeSize::AtOnce`: macOS and Linux). It goes
+    before the next chunk or on the pump's next pass, also while reading is paused, since nothing in
+    the unread output marks a point.
+  - **Three locks, taken in the order `asking` → `waiting` and `state` → `waiting`.** `state` is the
+    sink's and is held through its calls. `waiting` is held only to look or to take, never through a
+    call of the sink, so `Pty::resize` from inside `output` or `resized` does not wait on itself.
+    `asking` is held from recording a size until the child is told it, so two racing resizes leave the
+    sink and the child at one size. The reader never waits for `asking`, except through a sink that
+    resizes.
+  - **The pump only tries the sink's lock** (`Raw::hand_over_due_sizes`). A sink busy in `output` would
+    otherwise hold the tick and the exit poll while a size waits; the reader hands the size over when
+    that sink returns and more output comes, or the pump does on a later pass. A sink that panicked
+    leaves the lock poisoned, not busy, so the pump takes it: the reader is gone and nothing else
+    would hand the size over before the exit.
+  - Measured through `Pty::spawn_raw` into a `justerm-core` engine with `set_grow_from_history(false)`,
+    2026-12-23, build 26300, 9000 numbered lines in one write, resized from 120x40 after 100 KB of
+    407 KB. Seven shapes, 20 runs each: 48 rows, 32 rows, 100 columns, 140 columns, 140x32, 140x48, and
+    four sizes in turn, each asked for once the last was taken. None lost or doubled a line in 140
+    runs. With the size handed over at the request, 8 lines were lost in 3 of 3 runs of 48 rows, of
+    140x48 and of the four sizes. With `ESC[H` alone, 1 line was lost in 1 of 3 runs of 32 rows and
+    in 3 of 3 of the four sizes. `a_raw_resize_during_output_loses_and_doubles_no_line` runs each
+    shape three times.
 - **Where conhost sends its mode settings ahead of the start-up query, a sink that pauses on its first
   call pauses on conhost, not on the child** (#1116). That is the order on GitHub's `windows-latest`
   (Windows NT 10.0.26100): in all 138 runs of a probe there, the sink's first call began with
@@ -303,13 +355,15 @@ that took them.
   `Pty::session`, `Pty::resume`, `Pty::write`, `Pty::resize`, `Pty::resize_screen`,
   `Pty::resize_child`, `Pty::tell_child`, `Pty::screen_moved`, `Pty::terminate`, `Target`, `Raw`,
   `Deferred`, `DeferredResize`, `DeferredResize::find_repaint`, `apply_deferred`, `REPAINT_START`,
-  `REPAINT_WAIT`, `Pump::apply_overdue_resize`,
-  `RawState`, `ChildState`, `Input`, `Master`, `start`, `start_with`, `pty_size`, `write_back`,
+  `REPAINT_WAIT`, `CURSOR_HIDE`, `completes`, `Pump::hand_over_due_resize`, `RawSink::resized`,
+  `TakeSize`, `WaitingSizes`, `WaitingSizes::find_point`, `Raw::release`, `Raw::hand_over_due_sizes`,
+  `Raw::end`, `hand_over_output`, `RawState`, `ChildState`, `Input`, `Master`, `start`, `start_with`, `pty_size`, `write_back`,
   `spawn_writer`, `Reading`, `spawn_reader`, `decode_and_feed`, `feed`, `feed_raw`, `feed_session`,
   `Pump::run`, `Pump::pump`, `Pump::wait_until_the_reader_is_idle`, `StartupQuery`, `Lead`, `lead`,
   `STARTUP_QUERY`, `MODE_SETTING_LEAD`, `MAX_MODE_SETTING`, `cursor_report`, `EXIT_POLL`,
   `DRAIN_AFTER_EXIT`, `READER_IDLE`; its unit tests drive `StartupQuery` at every split point and
-  inject a failing reader through `start_with` (`a_failed_read_is_reported_on_the_exit`)
+  inject a failing reader through `start_with` (`a_failed_read_is_reported_on_the_exit`), or a scripted
+  one, which proves the order of `output` and `resized` under either `TakeSize` on every OS
 - `justerm-pty/tests/pty.rs` — `HELPER`, `helper`, `main`: a harness-free runner. With that variable
   set the binary is the child; without it, it runs the tests against itself, gating some by OS with
   `cfg` inside `main`
@@ -358,6 +412,31 @@ crate is where it is discharged.
   after a burst, with none lost). Taking the rows first and waiting for the width lost none but
   repeated two whole lines in 40 of 40 sessions, and made a narrowing that removes rows worse, so it was
   not kept.
+- **The cursor hide was not measured for Frame mode on wrapped lines** (#1122), the shape of the hole
+  above: widening and removing rows at once. The Raw mode measurements suggest Frame mode could take
+  its size at the same point and drop its two engine-first cases, but every line in them fitted its
+  row, and none ran Frame mode. The maintainer left S4's rule as it is.
+- **Raw mode still loses lines when sizes pile up** (#1122). With reading stopped 250 or 700 ms every
+  400 KB, 921 resizes lost 157 lines and doubled 28, against 956 and 31 with the size taken at the
+  request (headless xterm). Four requests with no gap between them, reading never stopped, lost 7
+  lines in 4 runs against 16 (engine, 2026-12-23). Two causes were read from the bytes:
+  - conhost passes through a size without repainting for it, or sends two repaints after both sizes
+    were taken at the first, so a 36-row repaint lands on a 32-row terminal;
+  - a shrink that comes while blank rows are still under the cursor after a grow pushes one more row
+    into the console's history than into the terminal's.
+- **Something else's `ESC[?25l` makes a Raw mode terminal take the size early** (#1122): a program or
+  PSReadLine that hides the cursor between the request and the repaint. That resize then behaves as
+  one taken at the request.
+- **A Raw sink that blocks in `output` instead of answering `Flow::Pause` uses up the bound** (#1122,
+  from the code, not measured). Reading has stopped but nothing says so, so after 500 ms the pump can
+  hand the size over before the repaint is read.
+- **Lines that wrap were measured little in Raw mode** (#1122 review, build 26300): 3,000 lines of 162
+  cells, resized from 120x40 during output to eight sizes, two runs each. No run of 16 lost or doubled
+  a line at the point; 14 of 16 did with the size taken at the request. The issue's own recordings had
+  no wrapped line.
+- **Raw mode's point was not measured** with a full-screen program or the alternate screen, with
+  PowerShell 7, cmd, WSL or Git Bash as the child, on Windows 10 or a Windows 11 build other than
+  26300, or with a bundled `conpty.dll` (#1122).
 - **A drag on Windows is still engine-first** (#1104): `Pty::resize_screen` resizes the engine with
   the console unaware, so output around the later `Pty::resize_child` can lose a row as `Pty::resize`
   did. Not measured for this path. penterm does not call `resize_screen` (2026-11-09).
