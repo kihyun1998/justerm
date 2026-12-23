@@ -8,3 +8,5 @@ refactoring reviewer reads it; `ask-it` adds a line only where the person keeps 
 - A rule a published doc comment states is not written again in the internal comment beside it, which keeps the outside link only: a wrong copy has to be found and fixed twice (#1119).
 - The demo uses the API the README tells a consumer to use, since the README points to the demo as the worked example (#1119).
 - A comment that explains a call moves with the call; left behind, it describes code that is no longer there and ships in the `.d.ts` (#1119).
+- A flag that stops a queue filling after the end is kept beside the state's own ended flag: without it every late call leaves an entry (#1122).
+- A new real-process test goes through the file's spawn helper, widened where it falls short, not a second copy of the spawn (#1122).
