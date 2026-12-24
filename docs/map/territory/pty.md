@@ -18,8 +18,8 @@ GLOSSARY "Raw mode"). Three threads run for it:
 it tells the pseudo-terminal, and the sink hears the size through `RawSink::resized`);
 `Pty::resize_screen` and `Pty::resize_child` are its two halves, called apart. The
 consumer keeps the policy: the command, the encoding (`Options::decoder` / `Options::encoder`), the
-pace (`Options::pump_every`, default 16 ms), and what to do on each chunk and tick
-(`Options::on_output`, `Options::on_tick`). `justerm-core` stays I/O-free (CLAUDE.md "No I/O"); every
+pace (`Options::pump_every`, default 16 ms), and what to do on each chunk, new engine size and tick
+(`Options::on_output`, `Options::on_resized`, `Options::on_tick`). `justerm-core` stays I/O-free (CLAUDE.md "No I/O"); every
 OS call in the family lives here.
 
 ## Governing decisions
@@ -33,8 +33,9 @@ OS call in the family lives here.
   macOS held-slave refinement), its #1060 amendment P1–P3 (a Raw pty answers its ConPTY's
   start-up query from a consumer-supplied cursor, recognised behind DEC private mode settings), and
   its #1094 amendment S1–S3 (the screen and the child resize apart; a drag back to the child's size
-  is still signalled), its #1104 amendment S4 (a Windows resize can wait for the repaint), and its
-  #1122 amendment S5–S7 (a Raw mode sink is told when to take a size).
+  is still signalled), its #1104 amendment S4 (a Windows resize can wait for the repaint), its
+  #1122 amendment S5–S7 (a Raw mode sink is told when to take a size), and its #1123 amendment S8–S9
+  (a Frame mode consumer hears the sizes the engine takes).
 - [ADR-0030 — which directory owns what](../../adr/0030-which-directory-owns-what.md) — the
   `justerm-pty/` row and its 2026-10-12 re-open note.
 - `docs/architecture.md` §Cadence — the timer paces frames only; replies and exit detection are off it.
@@ -47,7 +48,7 @@ that took them.
 **Locks and order**
 - **One lock for the Session, one channel for the child.** The reader and the pump share the Session
   behind one mutex, and the consumer reaches the same one through `Pty::session`. The pty itself holds
-  it across no blocking call; the consumer's `on_output` and `on_tick` run under it. Every byte bound
+  it across no blocking call; the consumer's `on_output`, `on_resized` and `on_tick` run under it. Every byte bound
   for the child goes through one unbounded `mpsc` channel (`Input`) to the writer thread, which gives
   two guarantees:
   - order holds between the engine's replies and the consumer's input — both the reader and the pump
@@ -62,6 +63,24 @@ that took them.
   mode, the raw state's), so it sees exactly the engine's input, in order; locking the Session from
   inside it deadlocks. `on_tick` runs under the same lock just before the pump, so it sees
   `frame_pending()` before the pump resets it (ADR-0034 R2). In Raw mode it gets `None`.
+- **A Frame mode consumer hears the engine's sizes in order with its bytes** (#1123, S8–S9).
+  `Frame::resize` is the one place the crate resizes the Session's engine; it calls `on_resized` when
+  the size changed and the Session has not ended. It takes the locked Session, so the call falls
+  between the `on_output` before it and the one after on every path.
+  - `Frame::deferred` and `Frame::on_resized` are locked inside the Session's lock, never around it.
+  - It can run on the thread that called `Pty::resize`. A consumer that takes its recorder's lock in
+    `on_resized`, and holds it around anything that takes the Session's, deadlocks. Probed (#1123):
+    `resize`, `resize_screen`, `resize_child` and locking what `session()` returns did not return
+    from inside the callback or with such a lock held; `write` returned both ways, and `resume` and
+    `terminate` returned from inside.
+  - Measured 2026-12-24 on build 26300: 9000 numbered lines in one write, resized from 120x40 after
+    100 KB, `on_output` and `on_resized` recorded and replayed into a fresh engine. Eight shapes, 20
+    runs each: 120x32, 100x32, 140x32, 120x48, 100x40, 140x40, 140x48, and four growing or widening
+    sizes in turn (120x44, 110x46, 130x48, 120x52). No replay of 160 lacked or doubled a line, and each
+    ended in the live engine's state. With the size recorded where `Pty::resize` returns, the replay
+    lacked 8 lines in 5 of 5 runs of 120x48 and of 140x48 (one more run of 120x48 lacked 1), and 12 in
+    5 of 5 of the four sizes; 100x40 and 140x40 lacked none. `a_recording_of_a_resize_during_output_lacks_no_line` runs the last five
+    shapes three times each.
 
 **Replies**
 - **Replies are handed over by whoever drained them, at once.** The reader drains the replies its own
@@ -351,19 +370,21 @@ that took them.
 ## Code
 
 - `justerm-pty/src/lib.rs` — `Command`, `Decode`, `Encode`, `Options`, `CursorPosition`, `OnOutput`,
-  `OnTick`, `RawSink`, `Flow`, `Exit::read_error`, `Exit::success`, `Pty::spawn`, `Pty::spawn_raw`,
+  `OnResized`, `Options::on_resized`, `OnTick`, `RawSink`, `Flow`, `Exit::read_error`, `Exit::success`, `Pty::spawn`, `Pty::spawn_raw`,
   `Pty::session`, `Pty::resume`, `Pty::write`, `Pty::resize`, `Pty::resize_screen`,
   `Pty::resize_child`, `Pty::tell_child`, `Pty::screen_moved`, `Pty::terminate`, `Target`, `Raw`,
-  `Deferred`, `DeferredResize`, `DeferredResize::find_repaint`, `apply_deferred`, `REPAINT_START`,
+  `Frame`, `Frame::resize`, `Frame::take_deferred`, `grid_size`, `DeferredResize`,
+  `DeferredResize::find_repaint`, `REPAINT_START`,
   `REPAINT_WAIT`, `CURSOR_HIDE`, `completes`, `Pump::hand_over_due_resize`, `RawSink::resized`,
   `TakeSize`, `WaitingSizes`, `WaitingSizes::find_point`, `Raw::release`, `Raw::hand_over_due_sizes`,
   `Raw::end`, `hand_over_output`, `RawState`, `ChildState`, `Input`, `Master`, `start`, `start_with`, `pty_size`, `write_back`,
-  `spawn_writer`, `Reading`, `spawn_reader`, `decode_and_feed`, `feed`, `feed_raw`, `feed_session`,
+  `spawn_writer`, `Reading`, `spawn_reader`, `decode_and_feed`, `feed`, `feed_raw`, `feed_session`, `observe_and_feed`,
   `Pump::run`, `Pump::pump`, `Pump::wait_until_the_reader_is_idle`, `StartupQuery`, `Lead`, `lead`,
   `STARTUP_QUERY`, `MODE_SETTING_LEAD`, `MAX_MODE_SETTING`, `cursor_report`, `EXIT_POLL`,
   `DRAIN_AFTER_EXIT`, `READER_IDLE`; its unit tests drive `StartupQuery` at every split point and
   inject a failing reader through `start_with` (`a_failed_read_is_reported_on_the_exit`), or a scripted
-  one, which proves the order of `output` and `resized` under either `TakeSize` on every OS
+  one, which proves the order of `output` and `resized`, and of `on_output` and `on_resized`, under
+  either `TakeSize` on every OS
 - `justerm-pty/tests/pty.rs` — `HELPER`, `helper`, `main`: a harness-free runner. With that variable
   set the binary is the child; without it, it runs the tests against itself, gating some by OS with
   `cfg` inside `main`
@@ -412,6 +433,16 @@ crate is where it is discharged.
   after a burst, with none lost). Taking the rows first and waiting for the width lost none but
   repeated two whole lines in 40 of 40 sessions, and made a narrowing that removes rows worse, so it was
   not kept.
+- **Frame mode loses or doubles lines when resizes that remove rows follow one another during output**
+  (#1123, build 26300, 9000 numbered lines from 120x40, `justerm-pty` 0.37.0, 10 runs each). The
+  engine's own screen does, so a recording of it does too:
+  - 111x36 then 102x32 doubled 4 lines in 7 runs, and 120x36 then 120x32 did the same in 7;
+  - 120x32 then 120x40 lost 8 lines in 1 run;
+  - 111x36, 102x32, 93x40, 120x36 lost up to 17 lines or doubled 4 in all 10. Raw mode lost and doubled
+    none over those four sizes (**Raw mode**, above).
+
+  One resize that removes rows lost none in 60 runs. The cause was not traced; S4's engine-first case
+  for removed rows is where the two modes differ.
 - **The cursor hide was not measured for Frame mode on wrapped lines** (#1122), the shape of the hole
   above: widening and removing rows at once. The Raw mode measurements suggest Frame mode could take
   its size at the same point and drop its two engine-first cases, but every line in them fitted its

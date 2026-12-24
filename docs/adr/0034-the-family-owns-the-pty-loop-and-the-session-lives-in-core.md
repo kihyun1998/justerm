@@ -321,3 +321,25 @@ may still call `Pty::resize` from inside its own calls.
 
 What this does not decide: Frame mode keeps S4's rule by the maintainer's word. The cursor hide was not
 measured on the engine for it, nor on wrapped lines.
+
+## Amended 2026-12-24, #1123: a Frame mode consumer hears the sizes the engine takes
+
+**S8 — `Options::on_resized`, an optional `FnMut(cols, rows)`, is called with each new size the engine
+takes, in order with `on_output`.** At a repaint `on_output` gets the chunk in the two parts the engine
+is fed, and the call comes between them. **A judgement made by the maintainer** at #1123's confirm stop,
+over giving `on_output` an enum of output and size, which would break every consumer of `on_output`. It
+is Frame mode only, also the maintainer's: calling it in Raw mode beside `RawSink::resized` was offered
+and not chosen. Decided on #1123's measurement: a recording of `on_output` with the size written down
+where `Pty::resize` returned replayed with 21 lines missing over 12 runs resized throughout, and lines
+were missing in all 12.
+
+**S9 — It is called on every path where the engine takes a size, under the session's lock, only when
+the size changed, and never after `on_exit`** (the maintainer's, at the same stop). The paths are the
+repaint, `REPAINT_WAIT` running out, a size waiting at the exit, a size taken at once (on macOS and
+Linux every one), and `Pty::resize_screen`. The sizes are the ones the engine took, so one replaced
+while it waited is never heard, unlike S7: a recording needs what the engine did. The call can run on
+the thread that called `Pty::resize`, and always runs under the session's lock, so a lock the callback
+takes must not be held around anything that takes the session's. Running it on the reader or the pump
+only would let output fed at the new size reach `on_output` first.
+
+What this does not decide: when the engine takes a size. S4 stands.

@@ -10,7 +10,9 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use justerm_core::{Engine, FrameSink, Session, decode};
-use justerm_pty::{Command, Decode, Encode, Exit, Flow, OnOutput, OnTick, Options, Pty, RawSink};
+use justerm_pty::{
+    Command, Decode, Encode, Exit, Flow, OnOutput, OnResized, OnTick, Options, Pty, RawSink,
+};
 
 const HELPER: &str = "JUSTERM_PTY_HELPER";
 const MARKER: &str = "hello-from-the-child";
@@ -136,7 +138,6 @@ fn helper(mode: &str) {
             std::thread::sleep(Duration::from_millis(300));
         }
         // Fill the screen, then behave as `size-on-line`.
-        #[cfg(windows)]
         "full-then-size-on-line" => {
             for i in 1..=40 {
                 say(&format!("L{i}\r\n"));
@@ -267,7 +268,15 @@ impl Recorder {
 
 /// A running child in helper `mode`, its recorder, and the channel its exit arrives on.
 fn spawn(mode: &str, options: Options) -> (Pty, Recorder, mpsc::Receiver<Exit>) {
-    let mut session = Session::new(Engine::new(80, 24));
+    spawn_with(Engine::new(80, 24), mode, options)
+}
+
+fn spawn_with(
+    engine: Engine,
+    mode: &str,
+    options: Options,
+) -> (Pty, Recorder, mpsc::Receiver<Exit>) {
+    let mut session = Session::new(engine);
     let rec = Recorder::default();
     session.subscribe(Box::new(rec.clone()));
     rec.0.lock().unwrap().clear();
@@ -875,6 +884,111 @@ impl Observed {
     }
 }
 
+enum Recorded {
+    Output(Vec<u8>),
+    Size(usize, usize),
+}
+
+#[derive(Clone, Default)]
+struct Recording(Arc<Mutex<Vec<Recorded>>>);
+
+impl Recording {
+    fn options(&self) -> Options {
+        let output = self.clone();
+        let sizes = self.clone();
+        let on_resized: OnResized =
+            Box::new(move |cols, rows| sizes.push(Recorded::Size(cols, rows)));
+        Options {
+            on_output: Some(Box::new(move |b| output.push(Recorded::Output(b.to_vec())))),
+            on_resized: Some(on_resized),
+            ..Options::default()
+        }
+    }
+
+    fn push(&self, recorded: Recorded) {
+        self.0.lock().unwrap().push(recorded);
+    }
+
+    fn sizes(&self) -> Vec<(usize, usize)> {
+        let recorded = self.0.lock().unwrap();
+        recorded
+            .iter()
+            .filter_map(|r| match r {
+                Recorded::Size(cols, rows) => Some((*cols, *rows)),
+                Recorded::Output(_) => None,
+            })
+            .collect()
+    }
+
+    #[cfg(windows)]
+    fn output_len(&self) -> usize {
+        let recorded = self.0.lock().unwrap();
+        recorded
+            .iter()
+            .map(|r| match r {
+                Recorded::Output(bytes) => bytes.len(),
+                Recorded::Size(..) => 0,
+            })
+            .sum()
+    }
+
+    fn replay(&self, mut engine: Engine) -> Engine {
+        for recorded in self.0.lock().unwrap().iter() {
+            match recorded {
+                Recorded::Output(bytes) => engine.feed(bytes),
+                Recorded::Size(cols, rows) => engine.resize(*cols, *rows),
+            }
+        }
+        engine
+    }
+}
+
+#[derive(Debug, PartialEq)]
+struct State {
+    text: String,
+    size: (usize, usize),
+    history: usize,
+    cursor: (usize, usize),
+}
+
+fn state(engine: &Engine) -> State {
+    State {
+        text: engine.accessible_text(),
+        size: (engine.grid().cols(), engine.grid().rows()),
+        history: engine.scrollback_len(),
+        cursor: (engine.cursor().row, engine.cursor().col),
+    }
+}
+
+fn live_state(pty: &Pty) -> State {
+    state(pty.session().unwrap().lock().unwrap().engine())
+}
+
+fn a_recording_of_the_output_and_the_sizes_replays_to_the_engines_own_state() {
+    let recording = Recording::default();
+    let (pty, _rec, rx) = spawn("full-then-size-on-line", recording.options());
+    assert!(eventually(Duration::from_secs(10), || screen(&pty)
+        .contains("SIZE:80x24;")));
+    let sizes = [(100, 30), (60, 24), (90, 12), (80, 24)];
+    for (cols, rows) in sizes {
+        pty.resize(cols, rows);
+        pty.write(b"\r").unwrap();
+        let reported = format!("SIZE:{cols}x{rows};");
+        assert!(
+            eventually(Duration::from_secs(10), || screen(&pty).contains(&reported)
+                && grid_size(&pty) == (cols, rows)),
+            "{reported} screen: {:?}",
+            screen(&pty)
+        );
+    }
+    pty.terminate();
+    rx.recv_timeout(Duration::from_secs(20))
+        .expect("terminated");
+    assert_eq!(recording.sizes(), sizes);
+    let replayed = recording.replay(Engine::new(80, 24));
+    assert_eq!(state(&replayed), live_state(&pty));
+}
+
 /// A raw sink that records what it is handed and answers pause while `pause` is set.
 #[derive(Clone, Default)]
 struct RawRecorder {
@@ -1202,6 +1316,13 @@ fn a_raw_sink_may_resize_from_inside_its_own_calls() {
 }
 
 #[cfg(windows)]
+fn engine_for_the_numbered_lines(cols: usize, rows: usize) -> Engine {
+    let mut engine = Engine::with_scrollback(cols, rows, 2 * NUMBERED_LINES);
+    engine.set_grow_from_history(false);
+    engine
+}
+
+#[cfg(windows)]
 #[derive(Clone)]
 struct EngineSink {
     engine: Arc<Mutex<Engine>>,
@@ -1211,10 +1332,8 @@ struct EngineSink {
 #[cfg(windows)]
 impl EngineSink {
     fn new(cols: usize, rows: usize) -> Self {
-        let mut engine = Engine::with_scrollback(cols, rows, 2 * NUMBERED_LINES);
-        engine.set_grow_from_history(false);
         EngineSink {
-            engine: Arc::new(Mutex::new(engine)),
+            engine: Arc::new(Mutex::new(engine_for_the_numbered_lines(cols, rows))),
             fed: Arc::default(),
         }
     }
@@ -1250,6 +1369,23 @@ struct Printed {
 }
 
 #[cfg(windows)]
+impl Printed {
+    fn read(text: &str, resized_during_output: bool) -> Self {
+        let mut seen = vec![0; NUMBERED_LINES + 1];
+        for line in text.lines() {
+            if let Some(i) = line.get(1..6).and_then(|i| i.parse::<usize>().ok()) {
+                seen[i] += 1;
+            }
+        }
+        Printed {
+            lost: seen[1..].iter().filter(|n| **n == 0).count(),
+            doubled: seen[1..].iter().filter(|n| **n > 1).count(),
+            resized_during_output,
+        }
+    }
+}
+
+#[cfg(windows)]
 fn numbered_lines_resized_to(sizes: &[(usize, usize)]) -> Printed {
     let sink = EngineSink::new(120, 40);
     let (pty, rx, _exited) = spawn_raw_at(
@@ -1258,7 +1394,26 @@ fn numbered_lines_resized_to(sizes: &[(usize, usize)]) -> Printed {
         Options::default(),
         sink.clone(),
     );
-    let fed = || sink.fed.load(Ordering::SeqCst);
+    let resized_during_output = resize_while_the_lines_print(
+        &pty,
+        &rx,
+        sizes,
+        || sink.fed.load(Ordering::SeqCst),
+        || sink.size(),
+        || sink.text(),
+    );
+    Printed::read(&sink.text(), resized_during_output)
+}
+
+#[cfg(windows)]
+fn resize_while_the_lines_print(
+    pty: &Pty,
+    rx: &mpsc::Receiver<Exit>,
+    sizes: &[(usize, usize)],
+    fed: impl Fn() -> usize,
+    size: impl Fn() -> (usize, usize),
+    text: impl Fn() -> String,
+) -> bool {
     let start = Instant::now();
     while fed() < 100_000 && start.elapsed() < Duration::from_secs(20) {
         std::thread::yield_now();
@@ -1266,51 +1421,35 @@ fn numbered_lines_resized_to(sizes: &[(usize, usize)]) -> Printed {
     let last = format!("L{NUMBERED_LINES:05} ");
     let mut resized_during_output = true;
     for &(cols, rows) in sizes {
-        resized_during_output &= !sink.text().contains(&last);
+        resized_during_output &= !text().contains(&last);
         pty.resize(cols, rows);
         assert!(
-            eventually(Duration::from_secs(5), || sink.size() == (cols, rows)),
-            "the sink never took {cols}x{rows}"
+            eventually(Duration::from_secs(5), || size() == (cols, rows)),
+            "{cols}x{rows} was never taken"
         );
     }
     assert!(eventually(Duration::from_secs(20), || {
         let before = fed();
         std::thread::sleep(Duration::from_millis(200));
-        fed() == before && sink.text().contains(&last)
+        fed() == before && text().contains(&last)
     }));
-    let mut seen = vec![0; NUMBERED_LINES + 1];
-    for line in sink.text().lines() {
-        if let Some(i) = line.get(1..6).and_then(|i| i.parse::<usize>().ok()) {
-            seen[i] += 1;
-        }
-    }
     pty.write(b"\r").unwrap();
     rx.recv_timeout(Duration::from_secs(20))
         .expect("the child exits");
-    Printed {
-        lost: seen[1..].iter().filter(|n| **n == 0).count(),
-        doubled: seen[1..].iter().filter(|n| **n > 1).count(),
-        resized_during_output,
-    }
+    resized_during_output
 }
 
 #[cfg(windows)]
-fn a_raw_resize_during_output_loses_and_doubles_no_line() {
+fn assert_no_line_is_lost_or_doubled(
+    shapes: &[&[(usize, usize)]],
+    print_resized_to: impl Fn(&[(usize, usize)]) -> Printed,
+) {
     const RUNS: usize = 3;
-    let shapes: [&[(usize, usize)]; 7] = [
-        &[(120, 48)],
-        &[(120, 32)],
-        &[(100, 40)],
-        &[(140, 40)],
-        &[(140, 32)],
-        &[(140, 48)],
-        &[(111, 36), (102, 32), (93, 40), (120, 36)],
-    ];
     let mut wrong = Vec::new();
     for sizes in shapes {
         let mut during_output = 0;
         for run in 1..=RUNS {
-            let printed = numbered_lines_resized_to(sizes);
+            let printed = print_resized_to(sizes);
             during_output += usize::from(printed.resized_during_output);
             if (printed.lost, printed.doubled) != (0, 0) {
                 wrong.push((sizes, run, printed.lost, printed.doubled));
@@ -1322,6 +1461,57 @@ fn a_raw_resize_during_output_loses_and_doubles_no_line() {
         );
     }
     assert!(wrong.is_empty(), "(sizes, run, lost, doubled): {wrong:?}");
+}
+
+#[cfg(windows)]
+fn a_recording_of_a_resize_during_output_lacks_no_line() {
+    let shapes: [&[(usize, usize)]; 5] = [
+        &[(120, 48)],
+        &[(100, 40)],
+        &[(140, 40)],
+        &[(140, 48)],
+        &[(120, 44), (110, 46), (130, 48), (120, 52)],
+    ];
+    assert_no_line_is_lost_or_doubled(&shapes, |sizes| {
+        let recording = Recording::default();
+        let (pty, _rec, rx) = spawn_with(
+            engine_for_the_numbered_lines(120, 40),
+            "numbered-lines-then-wait",
+            recording.options(),
+        );
+        let resized_during_output = resize_while_the_lines_print(
+            &pty,
+            &rx,
+            sizes,
+            || recording.output_len(),
+            || grid_size(&pty),
+            || screen(&pty),
+        );
+        assert_eq!(recording.sizes(), sizes);
+        let replayed = recording.replay(engine_for_the_numbered_lines(120, 40));
+        let printed = Printed::read(&replayed.accessible_text(), resized_during_output);
+        assert!(
+            state(&replayed) == live_state(&pty),
+            "{sizes:?}: the replay ended unlike the engine, {} lost and {} doubled",
+            printed.lost,
+            printed.doubled
+        );
+        printed
+    });
+}
+
+#[cfg(windows)]
+fn a_raw_resize_during_output_loses_and_doubles_no_line() {
+    let shapes: [&[(usize, usize)]; 7] = [
+        &[(120, 48)],
+        &[(120, 32)],
+        &[(100, 40)],
+        &[(140, 40)],
+        &[(140, 32)],
+        &[(140, 48)],
+        &[(111, 36), (102, 32), (93, 40), (120, 36)],
+    ];
+    assert_no_line_is_lost_or_doubled(&shapes, numbered_lines_resized_to);
 }
 
 #[cfg(windows)]
@@ -2007,6 +2197,10 @@ fn main() {
             the_observer_sees_exactly_what_the_engine_was_fed as fn(),
         ),
         (
+            "a_recording_of_the_output_and_the_sizes_replays_to_the_engines_own_state",
+            a_recording_of_the_output_and_the_sizes_replays_to_the_engines_own_state as fn(),
+        ),
+        (
             "the_observer_sees_exactly_what_the_raw_sink_got",
             the_observer_sees_exactly_what_the_raw_sink_got as fn(),
         ),
@@ -2064,6 +2258,10 @@ fn main() {
         (
             "a_raw_resize_during_output_loses_and_doubles_no_line",
             a_raw_resize_during_output_loses_and_doubles_no_line as fn(),
+        ),
+        (
+            "a_recording_of_a_resize_during_output_lacks_no_line",
+            a_recording_of_a_resize_during_output_lacks_no_line as fn(),
         ),
         (
             "a_raw_grow_of_a_screen_that_is_not_full_puts_no_blank_row_in_the_history",

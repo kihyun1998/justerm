@@ -17,8 +17,10 @@ Runs a command in a pseudo-terminal and drives a [`justerm-core`](https://crates
   `Options`. The engine itself reads UTF-8 only. On Windows leave both unset: the ConPTY carries
   UTF-8 both ways, whatever the child's encoding, and a child's legacy encoding is set through its
   console code page (`chcp`).
-- **State beside the engine.** `Options::on_output` sees exactly the bytes the engine is fed, and
-  `Options::on_tick` runs just before each pump.
+- **State beside the engine.** `Options::on_output` sees exactly the bytes the engine is fed,
+  `Options::on_resized` hears each new size the engine takes, in order with those bytes, and
+  `Options::on_tick` runs just before each pump. To record a session, write the size down in
+  `on_resized`, not when `Pty::resize` returns, or a Windows recording replays with lines missing.
 - **Raw mode.** `Pty::spawn_raw` runs the child with no engine and hands its output to your own
   terminal (a `RawSink`). Your terminal answers the child's queries, and your sink can pause reading
   until `Pty::resume`. `Pty::resize` tells the child, and your sink's `resized` says when your

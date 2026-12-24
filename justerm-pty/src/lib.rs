@@ -139,11 +139,34 @@ pub struct Options {
     /// (or, in [Raw mode](Pty::spawn_raw), that the sink is handed), in order. It is called under
     /// the reader's lock — the session's, or in Raw mode the sink's — so it must not lock the
     /// session or call [`Pty::resume`] itself. It is never called after `on_exit`. In Raw mode it is
-    /// called once for each [`RawSink::output`], with the same bytes, so a read split around a
-    /// [`RawSink::resized`] reaches it in the same two parts. In Raw mode on Windows it does not see
+    /// called once for each [`RawSink::output`], with the same bytes. A read split around a new size
+    /// ([`on_resized`](Options::on_resized), or in Raw mode [`RawSink::resized`]) reaches it in the
+    /// same two parts. In Raw mode on Windows it does not see
     /// the ConPTY's start-up cursor query, which the pty answers (see
     /// [`start_cursor`](Options::start_cursor)).
     pub on_output: Option<OnOutput>,
+    /// Hears each new size the engine takes, as `(cols, rows)`, in order with
+    /// [`on_output`](Options::on_output): the engine was fed what `on_output` saw before this call
+    /// at the old size, and is fed what it sees after at this one. A consumer that records the
+    /// output beside the engine writes the size down here, not where [`Pty::resize`] returns. On
+    /// Windows, output laid out for the old size can still follow that return, and a recording
+    /// with the size there replays with lines missing
+    /// ([#1123](https://github.com/kihyun1998/justerm/issues/1123)).
+    ///
+    /// - It is called for a [`Pty::resize`], whether the engine takes the size at once or later, and
+    ///   for a [`Pty::resize_screen`]. A size still waiting when the child exits arrives before
+    ///   `on_exit`.
+    /// - It is called only when the engine's size changed. The size at spawn is not handed over,
+    ///   nor is one that a later resize replaced before the engine took it.
+    /// - It is never called after `on_exit`, though a resize still resizes the session then.
+    /// - It is not called in [Raw mode](Pty::spawn_raw), where [`RawSink::resized`] is.
+    ///
+    /// It runs under the session's lock, on the reader thread, the pump thread, or the thread that
+    /// called `Pty::resize` or `Pty::resize_screen`. So nothing that takes the session's lock may
+    /// be done from here, nor while holding a lock this callback takes: either one deadlocks. That
+    /// is `Pty::resize`, `Pty::resize_screen`, [`Pty::resize_child`], and locking what
+    /// [`Pty::session`] returns.
+    pub on_resized: Option<OnResized>,
     /// Runs on the pump thread every [`pump_every`](Options::pump_every), just before the pump and
     /// under the session's lock. It gets the session, or `None` in [Raw mode](Pty::spawn_raw). It
     /// is not called after `on_exit`.
@@ -169,6 +192,9 @@ pub struct CursorPosition {
 /// The type of [`Options::on_output`].
 pub type OnOutput = Box<dyn FnMut(&[u8]) + Send>;
 
+/// The type of [`Options::on_resized`]: called with `(cols, rows)`.
+pub type OnResized = Box<dyn FnMut(usize, usize) + Send>;
+
 /// The type of [`Options::on_tick`].
 pub type OnTick = Box<dyn FnMut(Option<&Session>) + Send>;
 
@@ -179,6 +205,7 @@ impl Default for Options {
             decoder: None,
             encoder: None,
             on_output: None,
+            on_resized: None,
             on_tick: None,
             start_cursor: CursorPosition::default(),
         }
@@ -192,6 +219,7 @@ impl std::fmt::Debug for Options {
             .field("decoder", &self.decoder.is_some())
             .field("encoder", &self.encoder.is_some())
             .field("on_output", &self.on_output.is_some())
+            .field("on_resized", &self.on_resized.is_some())
             .field("on_tick", &self.on_tick.is_some())
             .field("start_cursor", &self.start_cursor)
             .finish()
@@ -318,13 +346,52 @@ pub struct Pty {
 /// Where the child's output goes: into a [`Session`]'s engine, or to a [`RawSink`].
 #[derive(Clone)]
 enum Target {
-    Frame(Arc<Mutex<Session>>, Deferred),
+    Frame(Arc<Frame>),
     Raw(Arc<Raw>),
 }
 
-/// The engine resize a Windows [`Pty::resize`] leaves for the console's repaint. Locked inside the
-/// Session lock, never around it.
-type Deferred = Arc<Mutex<DeferredResize>>;
+struct Frame {
+    session: Arc<Mutex<Session>>,
+    deferred: Mutex<DeferredResize>,
+    take: TakeSize,
+    on_resized: Mutex<Option<OnResized>>,
+}
+
+impl Frame {
+    fn new(session: Session, take: TakeSize, on_resized: Option<OnResized>) -> Self {
+        Frame {
+            session: Arc::new(Mutex::new(session)),
+            deferred: Mutex::default(),
+            take,
+            on_resized: Mutex::new(on_resized),
+        }
+    }
+
+    fn resize(&self, session: &mut Session, cols: usize, rows: usize) -> ((usize, usize), bool) {
+        let before = grid_size(session);
+        let adopted = session.resize(cols, rows);
+        let changed = adopted != before;
+        if changed
+            && !session.is_ended()
+            && let Some(on_resized) = lock(&self.on_resized).as_mut()
+        {
+            on_resized(adopted.0, adopted.1);
+        }
+        (adopted, changed)
+    }
+
+    fn take_deferred(&self, session: &mut Session) {
+        let pending = lock(&self.deferred).pending.take();
+        if let Some(((cols, rows), _)) = pending {
+            self.resize(session, cols, rows);
+        }
+    }
+}
+
+fn grid_size(session: &Session) -> (usize, usize) {
+    let grid = session.engine().grid();
+    (grid.cols(), grid.rows())
+}
 
 /// An engine resize waiting for the console's repaint to begin: `docs/map/territory/pty.md`.
 #[derive(Default)]
@@ -378,6 +445,16 @@ fn completes(sequence: &[u8], matched: &mut usize, byte: u8) -> bool {
 enum TakeSize {
     AtRepaint,
     AtOnce,
+}
+
+impl TakeSize {
+    fn here() -> Self {
+        if cfg!(windows) {
+            TakeSize::AtRepaint
+        } else {
+            TakeSize::AtOnce
+        }
+    }
 }
 
 struct WaitingSizes {
@@ -453,14 +530,6 @@ impl WaitingSizes {
     fn close(&mut self) -> Vec<(usize, usize)> {
         self.closed = true;
         self.take(self.sizes.len())
-    }
-}
-
-/// Give the engine the size waiting in `deferred`, if there is one.
-fn apply_deferred(session: &mut Session, deferred: &Mutex<DeferredResize>) {
-    let pending = lock(deferred).pending.take();
-    if let Some(((cols, rows), _)) = pending {
-        session.resize(cols, rows);
     }
 }
 
@@ -592,13 +661,14 @@ impl Pty {
     pub fn spawn(
         command: Command,
         session: Session,
-        options: Options,
+        mut options: Options,
         on_event: impl FnMut(TermEvent) + Send + 'static,
         on_exit: impl FnOnce(Exit) + Send + 'static,
     ) -> std::io::Result<Pty> {
-        let grid = session.engine().grid();
-        let size = pty_size(grid.cols(), grid.rows());
-        let target = Target::Frame(Arc::new(Mutex::new(session)), Deferred::default());
+        let (cols, rows) = grid_size(&session);
+        let size = pty_size(cols, rows);
+        let frame = Frame::new(session, TakeSize::here(), options.on_resized.take());
+        let target = Target::Frame(Arc::new(frame));
         start(command, size, target, options, on_event, on_exit)
     }
 
@@ -620,12 +690,7 @@ impl Pty {
         on_exit: impl FnOnce(Exit) + Send + 'static,
     ) -> std::io::Result<Pty> {
         let size = pty_size(usize::from(cols), usize::from(rows));
-        let take = if cfg!(windows) {
-            TakeSize::AtRepaint
-        } else {
-            TakeSize::AtOnce
-        };
-        let target = Target::Raw(Arc::new(Raw::new(Box::new(sink), take)));
+        let target = Target::Raw(Arc::new(Raw::new(Box::new(sink), TakeSize::here())));
         start(command, size, target, options, |_| {}, on_exit)
     }
 
@@ -641,7 +706,7 @@ impl Pty {
     /// [`Pty::resize_screen`] and later [`Pty::resize_child`].
     pub fn session(&self) -> Option<Arc<Mutex<Session>>> {
         match &self.target {
-            Target::Frame(session, _) => Some(Arc::clone(session)),
+            Target::Frame(frame) => Some(Arc::clone(&frame.session)),
             Target::Raw(_) => None,
         }
     }
@@ -792,9 +857,10 @@ impl Pty {
     /// the engine follows when the console's repaint begins, or within half a second if none comes,
     /// so a read of the grid straight after this call can still show the old size
     /// ([#1104](https://github.com/kihyun1998/justerm/issues/1104)).
+    /// [`Options::on_resized`] is called when the engine takes it.
     pub fn resize(&self, cols: usize, rows: usize) -> (usize, usize) {
-        let (session, deferred) = match &self.target {
-            Target::Frame(session, deferred) => (session, deferred),
+        let frame = match &self.target {
+            Target::Frame(frame) => frame,
             Target::Raw(raw) => {
                 let _asking = lock(&raw.asking);
                 lock(&raw.waiting).push((cols, rows));
@@ -804,21 +870,23 @@ impl Pty {
         };
         // The session stays locked until the pty has its size, so two resizes racing cannot leave
         // the engine at one size and the child told the other.
-        let mut session = lock(session);
+        let mut session = lock(&frame.session);
         let adopted = (
             cols.clamp(MIN_COLUMNS, MAX_COLUMNS),
             rows.clamp(1, MAX_ROWS),
         );
-        let grid = session.engine().grid();
+        let (_, held_rows) = grid_size(&session);
         // Which resizes wait for the repaint: `docs/map/territory/pty.md`.
-        let waits = adopted.1 >= grid.rows() && session.engine().cursor().row + 1 == grid.rows();
-        if cfg!(windows) && waits && lock(&self.master).is_some() {
-            lock(deferred).defer(adopted);
+        let waits = frame.take == TakeSize::AtRepaint
+            && adopted.1 >= held_rows
+            && session.engine().cursor().row + 1 == held_rows;
+        if waits && lock(&self.master).is_some() {
+            lock(&frame.deferred).defer(adopted);
             self.tell_child(adopted);
             return adopted;
         }
-        lock(deferred).pending = None;
-        let adopted = session.resize(cols, rows);
+        lock(&frame.deferred).pending = None;
+        let (adopted, _) = frame.resize(&mut session, cols, rows);
         self.tell_child(adopted);
         adopted
     }
@@ -838,18 +906,16 @@ impl Pty {
     /// can cost a row there ([#1104](https://github.com/kihyun1998/justerm/issues/1104)).
     ///
     /// The engine widens a too-narrow width as in [`Pty::resize`]. It takes the session's lock, so
-    /// like `Pty::resize` it must not be called from `on_output` or `on_tick`. In
+    /// like `Pty::resize` it must not be called from an [`Options`] callback that runs under it. In
     /// [Raw mode](Pty::spawn_raw) there is no screen to resize apart from the child, so this does
     /// nothing and returns `None`.
     pub fn resize_screen(&self, cols: usize, rows: usize) -> Option<(usize, usize)> {
         match &self.target {
-            Target::Frame(session, deferred) => {
-                let mut session = lock(session);
-                lock(deferred).pending = None;
-                let grid = session.engine().grid();
-                let before = (grid.cols(), grid.rows());
-                let adopted = session.resize(cols, rows);
-                if adopted != before {
+            Target::Frame(frame) => {
+                let mut session = lock(&frame.session);
+                lock(&frame.deferred).pending = None;
+                let (adopted, changed) = frame.resize(&mut session, cols, rows);
+                if changed {
                     self.screen_moved.store(true, Ordering::Relaxed);
                 }
                 Some(adopted)
@@ -868,19 +934,18 @@ impl Pty {
     /// process group, so it redraws what the engine cut on the way. With no size changed since the
     /// last tell, it signals nothing.
     ///
-    /// It takes the session's lock, so it must not be called from `on_output` or `on_tick`. After
-    /// the child has exited there is no pseudo-terminal to resize, and the engine's size is still
+    /// It takes the session's lock, so it must not be called from an [`Options`] callback that runs
+    /// under it. After the child has exited there is no pseudo-terminal to resize, and the engine's size is still
     /// returned. In [Raw mode](Pty::spawn_raw) there is no engine size to tell, so this does
     /// nothing and returns `None`; [`Pty::resize`] resizes a Raw mode child.
     pub fn resize_child(&self) -> Option<(usize, usize)> {
-        let (session, deferred) = match &self.target {
-            Target::Frame(session, deferred) => (session, deferred),
+        let frame = match &self.target {
+            Target::Frame(frame) => frame,
             Target::Raw(_) => return None,
         };
-        let session = lock(session);
-        let grid = session.engine().grid();
-        let waiting = lock(deferred).pending.map(|(size, _)| size);
-        let size = waiting.unwrap_or((grid.cols(), grid.rows()));
+        let session = lock(&frame.session);
+        let waiting = lock(&frame.deferred).pending.map(|(size, _)| size);
+        let size = waiting.unwrap_or_else(|| grid_size(&session));
         self.tell_child(size);
         Some(size)
     }
@@ -1060,9 +1125,7 @@ fn decode_and_feed(
 /// happens when a grandchild still holds a Unix pty open.
 fn feed(target: &Target, input: &Input, on_output: &mut Option<OnOutput>, bytes: &[u8]) -> bool {
     match target {
-        Target::Frame(session, deferred) => {
-            feed_session(session, deferred, input, on_output, bytes)
-        }
+        Target::Frame(frame) => feed_session(frame, input, on_output, bytes),
         Target::Raw(raw) => feed_raw(raw, on_output, bytes),
     }
 }
@@ -1122,26 +1185,32 @@ fn hand_over_output<'a>(
     state
 }
 
+fn observe_and_feed(session: &mut Session, on_output: &mut Option<OnOutput>, bytes: &[u8]) {
+    if bytes.is_empty() {
+        return;
+    }
+    if let Some(on_output) = on_output.as_mut() {
+        on_output(bytes);
+    }
+    session.feed(bytes);
+}
+
 /// Feed `bytes` and hand the replies they produced to the writer.
 fn feed_session(
-    session: &Mutex<Session>,
-    deferred: &Mutex<DeferredResize>,
+    frame: &Frame,
     input: &Input,
     on_output: &mut Option<OnOutput>,
     bytes: &[u8],
 ) -> bool {
-    let mut session = lock(session);
+    let mut session = lock(&frame.session);
     if session.is_ended() {
         return false;
     }
     if bytes.is_empty() {
         return true;
     }
-    if let Some(on_output) = on_output.as_mut() {
-        on_output(bytes);
-    }
     let repaint = {
-        let mut deferred = lock(deferred);
+        let mut deferred = lock(&frame.deferred);
         if deferred.pending.is_some() {
             deferred.find_repaint(bytes)
         } else {
@@ -1150,11 +1219,12 @@ fn feed_session(
     };
     match repaint {
         Some(at) => {
-            session.feed(&bytes[..at]);
-            apply_deferred(&mut session, deferred);
-            session.feed(&bytes[at..]);
+            let (before, rest) = bytes.split_at(at);
+            observe_and_feed(&mut session, on_output, before);
+            frame.take_deferred(&mut session);
+            observe_and_feed(&mut session, on_output, rest);
         }
-        None => session.feed(bytes),
+        None => observe_and_feed(&mut session, on_output, bytes),
     }
     let replies = session.edit(|engine| engine.drain_replies());
     // Handed over while the session is still locked, so replies reach the writer in the order they
@@ -1212,10 +1282,10 @@ impl Pump {
         }
         exit.read_error = *lock(&self.reading.error);
         match &self.target {
-            Target::Frame(session, deferred) => {
+            Target::Frame(frame) => {
                 let pumped = {
-                    let mut session = lock(session);
-                    apply_deferred(&mut session, deferred);
+                    let mut session = lock(&frame.session);
+                    frame.take_deferred(&mut session);
                     let pumped = session.pump();
                     session.end();
                     pumped
@@ -1246,11 +1316,11 @@ impl Pump {
 
     fn hand_over_due_resize(&self) {
         match &self.target {
-            Target::Frame(session, deferred) => {
-                if lock(deferred).overdue() {
-                    let mut session = lock(session);
-                    if lock(deferred).overdue() {
-                        apply_deferred(&mut session, deferred);
+            Target::Frame(frame) => {
+                if lock(&frame.deferred).overdue() {
+                    let mut session = lock(&frame.session);
+                    if lock(&frame.deferred).overdue() {
+                        frame.take_deferred(&mut session);
                     }
                 }
             }
@@ -1260,7 +1330,7 @@ impl Pump {
 
     fn pump(&mut self, on_event: &mut impl FnMut(TermEvent)) {
         let session = match &self.target {
-            Target::Frame(session, _) => session,
+            Target::Frame(frame) => &frame.session,
             Target::Raw(_) => {
                 if let Some(on_tick) = self.on_tick.as_mut() {
                     on_tick(None);
@@ -1664,10 +1734,11 @@ mod tests {
         let target = if raw {
             Target::Raw(Arc::new(Raw::new(Box::new(Discard), TakeSize::AtOnce)))
         } else {
-            Target::Frame(
-                Arc::new(Mutex::new(Session::new(justerm_core::Engine::new(80, 24)))),
-                Deferred::default(),
-            )
+            Target::Frame(Arc::new(Frame::new(
+                Session::new(justerm_core::Engine::new(80, 24)),
+                TakeSize::AtOnce,
+                None,
+            )))
         };
         let (tx, rx) = mpsc::channel();
         let injected = Arc::new(AtomicBool::new(false));
@@ -1794,6 +1865,8 @@ mod tests {
         }
     }
 
+    const TO_THE_LAST_ROW: &str = "\x1b[24;1H";
+
     fn output(text: &str) -> Heard {
         Heard::Output(text.to_owned())
     }
@@ -1803,12 +1876,44 @@ mod tests {
         take: TakeSize,
         options: Options,
     ) -> (Pty, mpsc::Sender<&'static str>) {
+        let raw = Raw::new(Box::new(sink.clone()), take);
+        scripted_into(Target::Raw(Arc::new(raw)), sink, options)
+    }
+
+    fn scripted_frame(listener: &Listener, take: TakeSize) -> (Pty, mpsc::Sender<&'static str>) {
+        let on_resized: OnResized = Box::new({
+            let mut listener = listener.clone();
+            move |cols, rows| listener.resized(cols, rows)
+        });
+        let options = Options {
+            on_output: Some(Box::new({
+                let mut listener = listener.clone();
+                move |bytes| {
+                    listener.output(bytes);
+                }
+            })),
+            ..Options::default()
+        };
+        let session = Session::new(justerm_core::Engine::new(80, 24));
+        let frame = Frame::new(session, take, Some(on_resized));
+        let (pty, chunks) = scripted_into(Target::Frame(Arc::new(frame)), listener, options);
+        chunks.send(TO_THE_LAST_ROW).unwrap();
+        listener.hears(&[output(TO_THE_LAST_ROW)]);
+        lock(&listener.heard).clear();
+        (pty, chunks)
+    }
+
+    fn scripted_into(
+        target: Target,
+        sink: &Listener,
+        options: Options,
+    ) -> (Pty, mpsc::Sender<&'static str>) {
         let (chunks, script) = mpsc::channel();
         let heard = Arc::clone(&sink.heard);
         let pty = start_with(
             Command::new(if cfg!(windows) { "cmd.exe" } else { "cat" }),
             pty_size(80, 24),
-            Target::Raw(Arc::new(Raw::new(Box::new(sink.clone()), take))),
+            target,
             options,
             move |inner| {
                 Box::new(Script {
@@ -2024,6 +2129,122 @@ mod tests {
         sink.hears(&[output("boom")]);
         pty.resize(100, 30);
         sink.hears(&[output("boom"), Heard::Size(100, 30)]);
+    }
+
+    #[test]
+    fn a_frame_size_is_handed_over_between_the_output_before_the_repaint_and_the_rest() {
+        let listener = Listener::default();
+        let (pty, chunks) = scripted_frame(&listener, TakeSize::AtRepaint);
+        pty.resize(100, 30);
+        assert_eq!(pty.resize(90, 28), (90, 28));
+        chunks.send("before").unwrap();
+        chunks.send("old\n\x1b[Hnew").unwrap();
+        chunks.send("\x1b[Hafter").unwrap();
+        listener.hears(&[
+            output("before"),
+            output("old\n"),
+            Heard::Size(90, 28),
+            output("\x1b[Hnew"),
+            output("\x1b[Hafter"),
+        ]);
+    }
+
+    #[test]
+    fn a_repaint_at_the_start_of_a_read_hands_no_empty_output_to_the_observer() {
+        let listener = Listener::default();
+        let (pty, chunks) = scripted_frame(&listener, TakeSize::AtRepaint);
+        pty.resize(100, 30);
+        chunks.send("\x1b[Hnew").unwrap();
+        listener.hears(&[Heard::Size(100, 30), output("\x1b[Hnew")]);
+    }
+
+    #[test]
+    fn a_frame_size_at_a_repaint_split_across_reads_is_handed_over_before_the_second() {
+        let listener = Listener::default();
+        let (pty, chunks) = scripted_frame(&listener, TakeSize::AtRepaint);
+        pty.resize(100, 30);
+        chunks.send("old\x1b[").unwrap();
+        chunks.send("Hnew").unwrap();
+        listener.hears(&[output("old\x1b["), Heard::Size(100, 30), output("Hnew")]);
+    }
+
+    #[test]
+    fn a_frame_size_no_repaint_answers_is_handed_over_within_the_bound() {
+        let listener = Listener::default();
+        let (pty, chunks) = scripted_frame(&listener, TakeSize::AtRepaint);
+        let asked = Instant::now();
+        pty.resize(100, 30);
+        chunks.send("plain").unwrap();
+        listener.hears(&[output("plain"), Heard::Size(100, 30)]);
+        let waited = asked.elapsed();
+        assert!(waited >= REPAINT_WAIT, "{waited:?}");
+        assert!(waited < REPAINT_WAIT * 2, "{waited:?}");
+        chunks.send("old\x1b[Hnew").unwrap();
+        listener.hears(&[
+            output("plain"),
+            Heard::Size(100, 30),
+            output("old\x1b[Hnew"),
+        ]);
+    }
+
+    #[test]
+    fn a_frame_size_waiting_at_the_exit_is_handed_over_before_it_and_none_after() {
+        let listener = Listener::default();
+        let (pty, chunks) = scripted_frame(&listener, TakeSize::AtRepaint);
+        pty.resize(100, 30);
+        pty.terminate();
+        chunks.send("last").unwrap();
+        let until_the_exit = [output("last"), Heard::Size(100, 30), Heard::Exit];
+        listener.hears(&until_the_exit);
+        assert_eq!(pty.resize(90, 20), (90, 20));
+        assert_eq!(pty.resize_screen(70, 10), Some((70, 10)));
+        assert_eq!(listener.heard(), until_the_exit);
+    }
+
+    #[test]
+    fn a_frame_size_taken_at_once_is_handed_over_only_when_it_changed_the_engine() {
+        for take in [TakeSize::AtOnce, TakeSize::AtRepaint] {
+            let listener = Listener::default();
+            let (pty, chunks) = scripted_frame(&listener, take);
+            pty.resize(80, 20);
+            pty.resize_screen(90, 20);
+            pty.resize_screen(90, 20);
+            pty.resize_screen(1, 20);
+            pty.resize_screen(0, 20);
+            chunks.send("\x1b[H").unwrap();
+            let heard = [
+                Heard::Size(80, 20),
+                Heard::Size(90, 20),
+                Heard::Size(MIN_COLUMNS, 20),
+                output("\x1b[H"),
+            ];
+            listener.hears(&heard);
+            pty.resize(1, 20);
+            assert_eq!(listener.heard(), heard);
+        }
+    }
+
+    #[test]
+    fn without_a_repaint_to_wait_for_a_frame_size_is_handed_over_at_once() {
+        let listener = Listener::default();
+        let (pty, _chunks) = scripted_frame(&listener, TakeSize::AtOnce);
+        pty.resize(100, 30);
+        assert_eq!(listener.heard(), [Heard::Size(100, 30)]);
+    }
+
+    #[test]
+    fn a_waiting_frame_size_replaced_by_one_taken_at_once_is_never_handed_over() {
+        let listener = Listener::default();
+        let (pty, chunks) = scripted_frame(&listener, TakeSize::AtRepaint);
+        pty.resize(100, 30);
+        pty.resize(100, 20);
+        pty.resize_screen(90, 20);
+        chunks.send("old\x1b[Hnew").unwrap();
+        listener.hears(&[
+            Heard::Size(100, 20),
+            Heard::Size(90, 20),
+            output("old\x1b[Hnew"),
+        ]);
     }
 
     struct WatchedMaster {
