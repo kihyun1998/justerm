@@ -158,7 +158,9 @@ pub struct Options {
     ///   `on_exit`.
     /// - It is called only when the engine's size changed. The size at spawn is not handed over,
     ///   nor is one that a later resize replaced before the engine took it.
-    /// - It is never called after `on_exit`, though a resize still resizes the session then.
+    /// - It is never called after `on_exit`, though a resize still resizes the session then. It is
+    ///   dropped before `on_exit`, with the session's lock free, so what it holds is released at the
+    ///   exit even while the [`Pty`] is kept.
     /// - It is not called in [Raw mode](Pty::spawn_raw), where [`RawSink::resized`] is.
     ///
     /// It runs under the session's lock, on the reader thread, the pump thread, or the thread that
@@ -368,6 +370,7 @@ impl Frame {
     }
 
     fn resize(&self, session: &mut Session, cols: usize, rows: usize) -> ((usize, usize), bool) {
+        lock(&self.deferred).pending = None;
         let before = grid_size(session);
         let adopted = session.resize(cols, rows);
         let changed = adopted != before;
@@ -885,7 +888,6 @@ impl Pty {
             self.tell_child(adopted);
             return adopted;
         }
-        lock(&frame.deferred).pending = None;
         let (adopted, _) = frame.resize(&mut session, cols, rows);
         self.tell_child(adopted);
         adopted
@@ -913,7 +915,6 @@ impl Pty {
         match &self.target {
             Target::Frame(frame) => {
                 let mut session = lock(&frame.session);
-                lock(&frame.deferred).pending = None;
                 let (adopted, changed) = frame.resize(&mut session, cols, rows);
                 if changed {
                     self.screen_moved.store(true, Ordering::Relaxed);
@@ -1290,6 +1291,8 @@ impl Pump {
                     session.end();
                     pumped
                 };
+                let on_resized = lock(&frame.on_resized).take();
+                drop(on_resized);
                 pumped.events.into_iter().for_each(&mut *on_event);
             }
             Target::Raw(raw) => raw.end(),

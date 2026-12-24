@@ -68,6 +68,13 @@ that took them.
   the size changed and the Session has not ended. It takes the locked Session, so the call falls
   between the `on_output` before it and the one after on every path.
   - `Frame::deferred` and `Frame::on_resized` are locked inside the Session's lock, never around it.
+    `Frame::resize` drops a size still waiting, so no caller has to.
+  - `Pump::run` releases `on_resized` at the exit: after the last size is handed over, before
+    `on_exit`, and with the Session's lock free, since dropping it runs the consumer's `Drop`, which
+    may lock the Session. The `Pty` holds the `Frame`, so without this a recorder's channel stayed
+    open for as long as the consumer kept the `Pty` (probed, #1123).
+    `what_on_resized_holds_is_released_before_the_exit_while_the_pty_is_held` asserts all but the
+    first; `a_frame_size_waiting_at_the_exit_is_handed_over_before_it_and_none_after` asserts that.
   - It can run on the thread that called `Pty::resize`. A consumer that takes its recorder's lock in
     `on_resized`, and holds it around anything that takes the Session's, deadlocks. Probed (#1123):
     `resize`, `resize_screen`, `resize_child` and locking what `session()` returns did not return

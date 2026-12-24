@@ -457,6 +457,43 @@ fn terminate_ends_a_child_that_ignores_sighup() {
     assert!(!exit.success(), "{exit:?}");
 }
 
+struct LocksTheSessionAndDropsSlowly {
+    session: Arc<OnceLock<Arc<Mutex<Session>>>>,
+    _open: mpsc::Sender<()>,
+}
+
+impl Drop for LocksTheSessionAndDropsSlowly {
+    fn drop(&mut self) {
+        if let Some(session) = self.session.get() {
+            drop(session.lock());
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+}
+
+fn what_on_resized_holds_is_released_before_the_exit_while_the_pty_is_held() {
+    let session = Arc::new(OnceLock::new());
+    let (open, held) = mpsc::channel();
+    let holds = LocksTheSessionAndDropsSlowly {
+        session: Arc::clone(&session),
+        _open: open,
+    };
+    let options = Options {
+        on_resized: Some(Box::new(move |_, _| {
+            let _ = &holds;
+        })),
+        ..Options::default()
+    };
+    let (pty, _rec, rx) = spawn("print-then-sleep", options);
+    assert!(session.set(pty.session().unwrap()).is_ok());
+    assert_eq!(held.try_recv(), Err(mpsc::TryRecvError::Empty));
+    pty.terminate();
+    rx.recv_timeout(Duration::from_secs(20))
+        .expect("terminated");
+    assert_eq!(held.try_recv(), Err(mpsc::TryRecvError::Disconnected));
+    drop(pty);
+}
+
 fn a_missing_program_is_an_error_not_a_running_pty() {
     let session = Session::new(Engine::new(80, 24));
     let command = Command::new("justerm-pty-no-such-program-anywhere");
@@ -1570,18 +1607,7 @@ fn text_after_a_conpty_resize(
 ) -> String {
     let mut engine = Engine::new(80, 24);
     engine.set_grow_from_history(false);
-    let (tx, rx) = mpsc::channel();
-    let command = Command::new(std::env::current_exe().unwrap()).env(HELPER, mode);
-    let pty = Pty::spawn(
-        command,
-        Session::new(engine),
-        Options::default(),
-        |_event| {},
-        move |exit| {
-            let _ = tx.send(exit);
-        },
-    )
-    .expect("spawn the helper in a pty");
+    let (pty, _rec, rx) = spawn_with(engine, mode, Options::default());
     let session = pty.session().unwrap();
     let text = || session.lock().unwrap().engine().accessible_text();
     let printed = || {
@@ -1749,18 +1775,7 @@ fn a_resize_just_before_the_exit_still_reaches_the_engine() {
 fn a_resize_before_the_first_paint_leaves_the_scrollback_empty() {
     let mut engine = Engine::new(80, 24);
     engine.set_grow_from_history(false);
-    let (tx, rx) = mpsc::channel();
-    let command = Command::new(std::env::current_exe().unwrap()).env(HELPER, "late-cursor-move");
-    let pty = Pty::spawn(
-        command,
-        Session::new(engine),
-        Options::default(),
-        |_event| {},
-        move |exit| {
-            let _ = tx.send(exit);
-        },
-    )
-    .expect("spawn the helper in a pty");
+    let (pty, _rec, rx) = spawn_with(engine, "late-cursor-move", Options::default());
     pty.resize(120, 40);
     let session = pty.session().unwrap();
     assert!(eventually(Duration::from_secs(5), || {
@@ -2207,6 +2222,10 @@ fn main() {
         (
             "the_tick_runs_with_the_session_before_the_pump_and_stops_at_exit",
             the_tick_runs_with_the_session_before_the_pump_and_stops_at_exit as fn(),
+        ),
+        (
+            "what_on_resized_holds_is_released_before_the_exit_while_the_pty_is_held",
+            what_on_resized_holds_is_released_before_the_exit_while_the_pty_is_held as fn(),
         ),
         (
             "the_tick_runs_without_a_session_in_raw_mode",
