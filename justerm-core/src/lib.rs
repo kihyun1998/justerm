@@ -595,9 +595,12 @@ impl Engine {
     /// Choose whether [`resize`](Self::resize) may move scrollback lines onto the screen — consumer
     /// policy injected into a core mechanism
     /// ([ADR-0017](https://github.com/kihyun1998/justerm/blob/master/docs/adr/0017-core-consumer-boundary-mechanism-vs-policy.md)).
-    /// On by default; survives RIS. Turn it off when a Windows ConPTY feeds this engine: the
-    /// console repaints the screen from its own buffer after a resize, so lines moved from the
-    /// scrollback onto the screen are overwritten and lost. The engine does not detect a ConPTY.
+    /// On by default; survives RIS. Turn it off when a Windows ConPTY feeds this engine, the one
+    /// built into Windows or a newer one: the console addresses the rows of a screen of its own,
+    /// which the lines moved from the scrollback are not on, so what it writes after a resize lands
+    /// on the wrong rows and the lines there are lost. The built-in console does this by sending
+    /// its whole screen again, a newer one with its next output. The engine does not detect a
+    /// ConPTY.
     /// The rule is on [`Term::set_grow_from_history`].
     pub fn set_grow_from_history(&mut self, on: bool) {
         self.term.set_grow_from_history(on);

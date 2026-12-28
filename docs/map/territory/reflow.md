@@ -197,7 +197,8 @@ is the consumer-facing contract. No record governs it.
   `ReflowDims::grow_from_history` into the same floor. It is for a consumer with a ConPTY in front
   of the engine: conhost repaints the screen from its own buffer after a resize, so what moved from
   the scrollback onto the screen is overwritten. A newer ConPTY sends no repaint but still addresses
-  rows of its own screen, so its next output overwrites the same lines ([PTY loop](pty.md), #1124). The engine does not detect a ConPTY, which core's
+  rows of its own screen, so its next output lands that many rows too high and overwrites lines that
+  were on the screen before the resize ([PTY loop](pty.md), #1124). The engine does not detect a ConPTY, which core's
   no-I/O boundary rules out. Measured on Windows 11 26200 with the setting on and off, through a
   real ConPTY: a full 80x24 screen grown to 30 rows lost 6 of 40 printed lines with it on and none
   off; 40 lines of 100 cells widened 80 → 120 lost 12 with the row-grow-only version of the setting
