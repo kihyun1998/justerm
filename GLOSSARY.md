@@ -51,10 +51,11 @@ _Avoid_: tick (the **Overview ruler**'s word)
 
 A PTY running with no **Engine**: the child's output goes, decoded, to a byte sink the **Consumer**
 supplies instead of into a **Session**, and the consumer's own terminal (xterm.js, for one) answers
-the child's queries. A query the pseudo-terminal itself asks (a Windows ConPTY's cursor-position
-query at start) is not the child's, and the PTY answers it. The sink can ask that reading pause,
+the child's queries. The cursor-position query a Windows ConPTY itself asks at start is not the
+child's, and the PTY answers it; any other query a newer ConPTY asks is the consumer's terminal's to
+answer. The sink can ask that reading pause,
 which is the only backpressure, and is told, in order with the output, when its terminal should take
-a new size. The counterpart of *Frame mode* (see **Frame**). (#1057, #1060, #1122)
+a new size. The counterpart of *Frame mode* (see **Frame**). (#1057, #1060, #1122, #1124)
 _Avoid_: engineless, byte mode
 
 ## WASM decoder

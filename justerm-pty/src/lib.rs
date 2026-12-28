@@ -11,8 +11,19 @@
 //! ConPTY depends on it: it asks for the cursor position before the child may run at all.
 //!
 //! In [Raw mode](Pty::spawn_raw) there is no session: the output goes to a consumer's [`RawSink`],
-//! and the consumer's own terminal answers the child. On Windows the pty answers the one query the
+//! and the consumer's own terminal answers the child. On Windows the pty answers the cursor query the
 //! ConPTY itself asks at start, from [`Options::start_cursor`].
+//!
+//! On Windows the pseudo-terminal is the console built into Windows, or a newer ConPTY where the
+//! application ships one: Microsoft's `conpty.dll` and `OpenConsole.exe`, both beside its executable.
+//! The built-in console sends the whole screen again after a resize, and a resize while the child is
+//! printing can lose lines or repeat them. The newer one sends nothing again, so a new size is taken at
+//! once, as on macOS and Linux, and no line is lost or repeated. The pty tells which of the two it has
+//! from the first bytes the console sends. This crate neither ships nor needs the files.
+//!
+//! With either console, an engine handed to [`Pty::spawn`] on Windows needs
+//! [`set_grow_from_history`](justerm_core::Engine::set_grow_from_history) turned off. It is on by
+//! default, and then a resize loses lines whichever console is used.
 //!
 //! The engine reads its input as UTF-8. A child that writes another encoding is the consumer's to
 //! convert, through [`Options::decoder`] and [`Options::encoder`]; which encoding is in use stays
@@ -240,14 +251,15 @@ pub trait RawSink: Send {
     /// [`output`](RawSink::output). By default it does nothing: a sink without it gets the same
     /// bytes in the same order.
     ///
-    /// - **On Windows** the console goes on sending output laid out for the old size after a resize,
-    ///   and then repaints the screen at the new one. This is called where that repaint begins,
-    ///   between the output before it and the rest: just before the first `ESC[?25l` or `ESC[H`
+    /// - **On Windows, with the built-in console**, output laid out for the old size goes on arriving
+    ///   after a resize, and then the console repaints the screen at the new one. This is called where
+    ///   that repaint begins, between the output before it and the rest: just before the first `ESC[?25l` or `ESC[H`
     ///   after the `Pty::resize`, or about half a second after it when neither comes. That time does
     ///   not run while reading is [paused](Flow::Pause). A terminal resized at the `Pty::resize`
     ///   instead loses lines, or gets some twice, when the child is printing
     ///   ([#1122](https://github.com/kihyun1998/justerm/issues/1122)).
-    /// - **On macOS and Linux** there is no such repaint. This is called before the next output, or
+    /// - **On macOS and Linux, and with a newer ConPTY on Windows** (see the [crate docs](crate)),
+    ///   there is no such repaint. This is called before the next output, or
     ///   within 50 ms when none comes, also while reading is paused.
     ///
     /// It runs on the reader thread or the pump thread, under the lock `output` runs under, so it
@@ -352,10 +364,30 @@ enum Target {
     Raw(Arc<Raw>),
 }
 
+impl Target {
+    fn waits_for_a_repaint(&self) -> bool {
+        let take = match self {
+            Target::Frame(frame) => lock(&frame.deferred).take,
+            Target::Raw(raw) => lock(&raw.waiting).take,
+        };
+        take == TakeSize::AtRepaint
+    }
+
+    fn take_sizes_at_once(&self) {
+        match self {
+            Target::Frame(frame) => {
+                let mut session = lock(&frame.session);
+                lock(&frame.deferred).take = TakeSize::AtOnce;
+                frame.take_deferred(&mut session);
+            }
+            Target::Raw(raw) => lock(&raw.waiting).take = TakeSize::AtOnce,
+        }
+    }
+}
+
 struct Frame {
     session: Arc<Mutex<Session>>,
     deferred: Mutex<DeferredResize>,
-    take: TakeSize,
     on_resized: Mutex<Option<OnResized>>,
 }
 
@@ -363,8 +395,7 @@ impl Frame {
     fn new(session: Session, take: TakeSize, on_resized: Option<OnResized>) -> Self {
         Frame {
             session: Arc::new(Mutex::new(session)),
-            deferred: Mutex::default(),
-            take,
+            deferred: Mutex::new(DeferredResize::new(take)),
             on_resized: Mutex::new(on_resized),
         }
     }
@@ -397,8 +428,8 @@ fn grid_size(session: &Session) -> (usize, usize) {
 }
 
 /// An engine resize waiting for the console's repaint to begin: `docs/map/territory/pty.md`.
-#[derive(Default)]
 struct DeferredResize {
+    take: TakeSize,
     /// The size the engine is to take, and when it was asked for.
     pending: Option<((usize, usize), Instant)>,
     /// How many bytes of [`REPAINT_START`] the last read ended on.
@@ -406,6 +437,14 @@ struct DeferredResize {
 }
 
 impl DeferredResize {
+    fn new(take: TakeSize) -> Self {
+        DeferredResize {
+            take,
+            pending: None,
+            matched: 0,
+        }
+    }
+
     /// Wait for the next repaint to give the engine `size`, replacing any size still waiting. The
     /// wait counts from the first size that has not been applied.
     fn defer(&mut self, size: (usize, usize)) {
@@ -681,6 +720,14 @@ impl Pty {
     /// before the child may run is not the child's: the pty answers it with
     /// [`Options::start_cursor`], and it never reaches `sink`.
     ///
+    /// On Windows the built-in console answers the child's queries itself. A newer ConPTY (see the
+    /// [crate docs](crate)) passes them on to `sink` and asks two of its own there, all for the
+    /// consumer's terminal to answer:
+    /// - its device attributes (`ESC[c`), before the child may run. Until it is answered the child
+    ///   waits, for up to about 3 seconds;
+    /// - the cursor position (`ESC[6n`) again, when the child reads its cursor after a resize. Until it
+    ///   is answered that read waits, for about half a second, and then gives the old row.
+    ///
     /// `on_exit` is called once, on the pump thread, after the rest of the output has reached
     /// `sink`, with [`read_error`](Exit::read_error) as for [`spawn`](Pty::spawn). Errors are as
     /// for `spawn`.
@@ -778,10 +825,12 @@ fn start_with(
     let (tx, rx) = mpsc::channel();
     let input: Input = Arc::new(Mutex::new(Some(tx)));
     let reading = Arc::new(Reading::default());
-    let startup = StartupQuery::new(
-        (cfg!(windows) && matches!(target, Target::Raw(_)))
-            .then(|| cursor_report(options.start_cursor, size)),
-    );
+    let startup = if target.waits_for_a_repaint() {
+        let raw = matches!(target, Target::Raw(_));
+        StartupWatch::new(raw.then(|| cursor_report(options.start_cursor, size)))
+    } else {
+        StartupWatch::over()
+    };
     let started = (|| {
         spawn_writer(writer, rx, options.encoder)?;
         spawn_reader(
@@ -855,12 +904,14 @@ impl Pty {
     /// `cols` × `rows` as asked, and that is returned. The consumer's own terminal takes the size
     /// later, when the sink's [`resized`](RawSink::resized) is called with it.
     ///
-    /// **On Windows the engine can take the size later than this call returns.** Unless the size
-    /// removes rows or the cursor is above the last row, the pseudo-terminal is resized first and
-    /// the engine follows when the console's repaint begins, or within half a second if none comes,
+    /// **With the console built into Windows the engine can take the size later than this call
+    /// returns.** Unless the size removes rows or the cursor is above the last row, the
+    /// pseudo-terminal is resized first and the engine follows when the console's repaint begins, or within half a second if none comes,
     /// so a read of the grid straight after this call can still show the old size
     /// ([#1104](https://github.com/kihyun1998/justerm/issues/1104)).
-    /// [`Options::on_resized`] is called when the engine takes it.
+    /// [`Options::on_resized`] is called when the engine takes it. On macOS and Linux the
+    /// engine has taken the size when this call returns, and so it has with a newer ConPTY on Windows
+    /// (see the [crate docs](crate)) once the console's first bytes have been read.
     pub fn resize(&self, cols: usize, rows: usize) -> (usize, usize) {
         let frame = match &self.target {
             Target::Frame(frame) => frame,
@@ -880,7 +931,7 @@ impl Pty {
         );
         let (_, held_rows) = grid_size(&session);
         // Which resizes wait for the repaint: `docs/map/territory/pty.md`.
-        let waits = frame.take == TakeSize::AtRepaint
+        let waits = lock(&frame.deferred).take == TakeSize::AtRepaint
             && adopted.1 >= held_rows
             && session.engine().cursor().row + 1 == held_rows;
         if waits && lock(&self.master).is_some() {
@@ -903,7 +954,7 @@ impl Pty {
     /// its old size, and the engine answers the child's queries (a cursor position report, a mouse
     /// report) in its own.
     ///
-    /// This half does not wait for a console's repaint as a Windows [`Pty::resize`] does, since
+    /// This half does not wait for a console's repaint as a Windows [`Pty::resize`] can, since
     /// the console is not being resized, so output arriving around a later [`Pty::resize_child`]
     /// can cost a row there ([#1104](https://github.com/kihyun1998/justerm/issues/1104)).
     ///
@@ -926,14 +977,16 @@ impl Pty {
     }
 
     /// Resize the pseudo-terminal to the size the engine holds now, or the one a Windows
-    /// [`Pty::resize`] has it about to take, and return that size as `(cols, rows)`. It takes no
+    /// [`Pty::resize`] may have it about to take, and return that size as `(cols, rows)`. It takes no
     /// size, so the child is only ever told a size the engine adopted, after any number of
     /// [`Pty::resize_screen`]s.
     ///
     /// When [`Pty::resize_screen`] changed the screen's size and it came back to the size the child
-    /// already has, the child is still signalled once, on Unix with a `SIGWINCH` to its foreground
+    /// already has, the child is still signalled once on Unix, with a `SIGWINCH` to its foreground
     /// process group, so it redraws what the engine cut on the way. With no size changed since the
-    /// last tell, it signals nothing.
+    /// last tell, it signals nothing. On Windows the child hears nothing either way: the built-in
+    /// console sends its screen again, which restores what was cut, and a newer ConPTY (see the
+    /// [crate docs](crate)) does not, so there it stays cut until the child writes it again.
     ///
     /// It takes the session's lock, so it must not be called from an [`Options`] callback that runs
     /// under it. After the child has exited there is no pseudo-terminal to resize, and the engine's size is still
@@ -1063,7 +1116,7 @@ struct Reading {
 }
 
 fn spawn_reader(
-    mut startup: StartupQuery,
+    mut startup: StartupWatch,
     mut decoder: Option<Box<dyn Decode>>,
     mut on_output: Option<OnOutput>,
     mut reader: Box<dyn Read + Send>,
@@ -1089,11 +1142,14 @@ fn spawn_reader(
                         break;
                     }
                 };
-                let (reply, read) = startup.take(&buf[..n]);
-                if let Some(reply) = reply {
+                let read = startup.take(&buf[..n]);
+                if read.no_repaint {
+                    target.take_sizes_at_once();
+                }
+                if let Some(reply) = read.reply {
                     write_back(&input, &reply);
                 }
-                if !decode_and_feed(&mut decoder, &target, &input, &mut on_output, &read) {
+                if !decode_and_feed(&mut decoder, &target, &input, &mut on_output, &read.output) {
                     break;
                 }
             }
@@ -1358,32 +1414,53 @@ impl Pump {
 /// The cursor-position query a ConPTY sends before it runs the child.
 const STARTUP_QUERY: &[u8] = b"\x1b[6n";
 
-/// The longest DEC private mode setting [`StartupQuery`] holds while it is incomplete.
+/// The longest DEC private mode setting [`StartupWatch`] keeps while it is incomplete.
 const MAX_MODE_SETTING: usize = 32;
 
 /// How a DEC private mode setting (`ESC [ ? Pm h` / `l`) starts.
 const MODE_SETTING_LEAD: &[u8] = b"\x1b[?";
 
-/// Watches the start of the output for [`STARTUP_QUERY`]: found there, it is withheld and the
-/// reply is handed back to be written to the pty. DEC private mode settings (`ESC[?…h`, `ESC[?…l`)
-/// ahead of it are handed on and watching goes on; anything else ends watching.
-struct StartupQuery {
-    /// The reply to write, or `None` once watching has ended (or was never on).
+/// The device-attributes query a console that sends no repaint after a resize asks right after
+/// [`STARTUP_QUERY`]: `docs/map/territory/pty.md`.
+const ATTRIBUTES_QUERY: &[u8] = b"\x1b[c";
+
+/// A console's window shown and hidden.
+const WINDOW_VISIBILITY: [&[u8]; 2] = [b"\x1b[1t", b"\x1b[2t"];
+
+/// Reads the start of a pseudo-terminal's output for what its console asks before the child runs.
+/// DEC private mode settings (`ESC[?…h`, `ESC[?…l`) and [`WINDOW_VISIBILITY`] may come first;
+/// anything else ends the watch.
+struct StartupWatch {
+    awaited: Awaited,
+    /// The answer to [`STARTUP_QUERY`], which is then withheld from the output. `None` hands the
+    /// output on as read.
     reply: Option<Vec<u8>>,
-    /// An incomplete query or mode setting, held until the next read completes it.
-    held: Vec<u8>,
+    unfinished: Vec<u8>,
 }
 
-/// What the start of some output is, to [`StartupQuery`].
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Awaited {
+    Query,
+    Attributes(usize),
+    Nothing,
+}
+
+struct StartupRead<'a> {
+    reply: Option<Vec<u8>>,
+    no_repaint: bool,
+    output: Cow<'a, [u8]>,
+}
+
+/// What the start of some output is, to [`StartupWatch`].
 #[derive(Debug, PartialEq)]
 enum Lead {
     /// The query.
     Query,
-    /// A whole DEC private mode setting of this many bytes.
-    ModeSetting(usize),
-    /// Possibly the query or a mode setting, not yet complete.
+    /// This many bytes of a whole sequence that may come ahead of the query.
+    Ahead(usize),
+    /// Possibly the query or a sequence ahead of it, not yet complete.
     Incomplete,
-    /// Neither.
+    /// None of these.
     Other,
 }
 
@@ -1391,7 +1468,10 @@ fn lead(bytes: &[u8]) -> Lead {
     if bytes.starts_with(STARTUP_QUERY) {
         return Lead::Query;
     }
-    if STARTUP_QUERY.starts_with(bytes) {
+    if let Some(window) = WINDOW_VISIBILITY.iter().find(|w| bytes.starts_with(w)) {
+        return Lead::Ahead(window.len());
+    }
+    if STARTUP_QUERY.starts_with(bytes) || WINDOW_VISIBILITY.iter().any(|w| w.starts_with(bytes)) {
         return Lead::Incomplete;
     }
     let Some(params) = bytes.strip_prefix(MODE_SETTING_LEAD) else {
@@ -1406,7 +1486,7 @@ fn lead(bytes: &[u8]) -> Lead {
         .position(|b| !(b.is_ascii_digit() || *b == b';'))
     {
         Some(i) if i > 0 && matches!(params[i], b'h' | b'l') => {
-            Lead::ModeSetting(MODE_SETTING_LEAD.len() + i + 1)
+            Lead::Ahead(MODE_SETTING_LEAD.len() + i + 1)
         }
         Some(_) => Lead::Other,
         None if bytes.len() < MAX_MODE_SETTING => Lead::Incomplete,
@@ -1414,45 +1494,80 @@ fn lead(bytes: &[u8]) -> Lead {
     }
 }
 
-impl StartupQuery {
+impl StartupWatch {
     fn new(reply: Option<Vec<u8>>) -> Self {
-        StartupQuery {
+        StartupWatch {
+            awaited: Awaited::Query,
             reply,
-            held: Vec::new(),
+            unfinished: Vec::new(),
         }
     }
 
-    /// Take one read: the reply to write, if the query was just completed, and the bytes to hand on.
-    fn take<'a>(&mut self, bytes: &'a [u8]) -> (Option<Vec<u8>>, Cow<'a, [u8]>) {
-        if self.reply.is_none() {
-            return (None, Cow::Borrowed(bytes));
+    fn over() -> Self {
+        StartupWatch {
+            awaited: Awaited::Nothing,
+            ..StartupWatch::new(None)
         }
-        let mut seen = std::mem::take(&mut self.held);
+    }
+
+    fn take<'a>(&mut self, bytes: &'a [u8]) -> StartupRead<'a> {
+        let mut read = StartupRead {
+            reply: None,
+            no_repaint: false,
+            output: Cow::Borrowed(bytes),
+        };
+        match self.awaited {
+            Awaited::Query => {}
+            Awaited::Attributes(matched) => {
+                read.no_repaint = self.completes_attributes(matched, bytes);
+                return read;
+            }
+            Awaited::Nothing => return read,
+        }
+        let withholds = self.reply.is_some();
+        let mut seen = std::mem::take(&mut self.unfinished);
         seen.extend_from_slice(bytes);
         let mut at = 0;
-        loop {
+        let found = loop {
             match lead(&seen[at..]) {
-                Lead::Query => {
-                    seen.drain(at..at + STARTUP_QUERY.len());
-                    return (self.reply.take(), Cow::Owned(seen));
-                }
-                Lead::ModeSetting(len) => at += len,
-                Lead::Incomplete => {
-                    self.held = seen.split_off(at);
-                    return (None, Cow::Owned(seen));
-                }
-                Lead::Other => {
-                    self.reply = None;
-                    return (None, Cow::Owned(seen));
-                }
+                Lead::Ahead(len) => at += len,
+                found => break found,
             }
+        };
+        match found {
+            Lead::Query => {
+                let after = at + STARTUP_QUERY.len();
+                read.no_repaint = self.completes_attributes(0, &seen[after..]);
+                read.reply = self.reply.take();
+                seen.drain(at..after);
+            }
+            Lead::Incomplete => self.unfinished = seen.split_off(at),
+            _ => self.awaited = Awaited::Nothing,
         }
+        if withholds {
+            read.output = Cow::Owned(seen);
+        }
+        read
     }
 
-    /// End watching, and return a held prefix that was never completed.
+    fn completes_attributes(&mut self, matched: usize, bytes: &[u8]) -> bool {
+        let wanted = &ATTRIBUTES_QUERY[matched..];
+        let complete = bytes.starts_with(wanted);
+        self.awaited = if !complete && wanted.starts_with(bytes) {
+            Awaited::Attributes(matched + bytes.len())
+        } else {
+            Awaited::Nothing
+        };
+        complete
+    }
+
     fn finish(&mut self) -> Vec<u8> {
-        self.reply = None;
-        std::mem::take(&mut self.held)
+        self.awaited = Awaited::Nothing;
+        let unfinished = std::mem::take(&mut self.unfinished);
+        match self.reply.take() {
+            Some(_) => unfinished,
+            None => Vec::new(),
+        }
     }
 }
 
@@ -1480,19 +1595,26 @@ fn io_error(e: anyhow::Error) -> std::io::Error {
 mod tests {
     use std::sync::Weak;
 
+    use justerm_core::Engine;
+
     use super::*;
 
-    fn watching() -> StartupQuery {
-        StartupQuery::new(Some(b"\x1b[1;1R".to_vec()))
+    fn watching() -> StartupWatch {
+        StartupWatch::new(Some(b"\x1b[1;1R".to_vec()))
+    }
+
+    fn taken(watch: &mut StartupWatch, bytes: &[u8]) -> (Option<Vec<u8>>, Vec<u8>) {
+        let read = watch.take(bytes);
+        (read.reply, read.output.into_owned())
     }
 
     #[test]
     fn a_repaint_start_is_found_where_it_begins() {
-        let mut d = DeferredResize::default();
+        let mut d = DeferredResize::new(TakeSize::AtRepaint);
         assert_eq!(d.find_repaint(b"\n\x1b[Hrest"), Some(1));
-        let mut d = DeferredResize::default();
+        let mut d = DeferredResize::new(TakeSize::AtRepaint);
         assert_eq!(d.find_repaint(b"\x1b[30;1H\n\x1b[H"), Some(8));
-        let mut d = DeferredResize::default();
+        let mut d = DeferredResize::new(TakeSize::AtRepaint);
         assert_eq!(d.find_repaint(b"plain \x1b[K\x1b[2J text"), None);
     }
 
@@ -1500,7 +1622,7 @@ mod tests {
     fn a_repaint_start_split_across_reads_is_still_found() {
         for split in 1..3 {
             let bytes = b"\x1b[H";
-            let mut d = DeferredResize::default();
+            let mut d = DeferredResize::new(TakeSize::AtRepaint);
             assert_eq!(d.find_repaint(&bytes[..split]), None, "split {split}");
             assert_eq!(d.find_repaint(&bytes[split..]), Some(0), "split {split}");
         }
@@ -1508,13 +1630,13 @@ mod tests {
 
     #[test]
     fn a_broken_repaint_start_is_not_found_across_reads() {
-        let mut d = DeferredResize::default();
+        let mut d = DeferredResize::new(TakeSize::AtRepaint);
         assert_eq!(d.find_repaint(b"\x1b["), None);
         assert_eq!(d.find_repaint(b"K\x1b[H"), Some(1));
-        let mut d = DeferredResize::default();
+        let mut d = DeferredResize::new(TakeSize::AtRepaint);
         assert_eq!(d.find_repaint(b"\x1b"), None);
         assert_eq!(d.find_repaint(b"[2H"), None);
-        let mut d = DeferredResize::default();
+        let mut d = DeferredResize::new(TakeSize::AtRepaint);
         assert_eq!(d.find_repaint(b"\x1b\x1b[H"), Some(1));
     }
 
@@ -1586,10 +1708,10 @@ mod tests {
     #[test]
     fn a_leading_query_is_answered_and_withheld() {
         let mut q = watching();
-        let (reply, pass) = q.take(b"\x1b[6n\x1b[?25hhello");
+        let (reply, pass) = taken(&mut q, b"\x1b[6n\x1b[?25hhello");
         assert_eq!(reply.as_deref(), Some(&b"\x1b[1;1R"[..]));
         assert_eq!(&*pass, b"\x1b[?25hhello");
-        let (reply, pass) = q.take(b"\x1b[6n");
+        let (reply, pass) = taken(&mut q, b"\x1b[6n");
         assert_eq!(reply, None, "only the first query is the pty's");
         assert_eq!(&*pass, b"\x1b[6n");
     }
@@ -1598,12 +1720,12 @@ mod tests {
     fn a_query_split_across_reads_is_still_recognised() {
         for split in 1..4 {
             let mut q = watching();
-            let (reply, pass) = q.take(&b"\x1b[6n"[..split]);
+            let (reply, pass) = taken(&mut q, &b"\x1b[6n"[..split]);
             assert_eq!(reply, None);
             assert!(pass.is_empty(), "split {split}: a partial query is held");
             let mut rest = b"\x1b[6n"[split..].to_vec();
             rest.extend_from_slice(b"after");
-            let (reply, pass) = q.take(&rest);
+            let (reply, pass) = taken(&mut q, &rest);
             assert!(reply.is_some(), "split {split}");
             assert_eq!(&*pass, b"after", "split {split}");
         }
@@ -1612,10 +1734,10 @@ mod tests {
     #[test]
     fn output_that_does_not_start_with_the_query_passes_untouched() {
         let mut q = watching();
-        let (reply, pass) = q.take(b"hi\x1b[6n");
+        let (reply, pass) = taken(&mut q, b"hi\x1b[6n");
         assert_eq!(reply, None);
         assert_eq!(&*pass, b"hi\x1b[6n");
-        let (reply, pass) = q.take(b"\x1b[6n");
+        let (reply, pass) = taken(&mut q, b"\x1b[6n");
         assert_eq!(reply, None, "watching ends with the first byte handed on");
         assert_eq!(&*pass, b"\x1b[6n");
     }
@@ -1623,21 +1745,55 @@ mod tests {
     #[test]
     fn private_mode_settings_ahead_of_the_query_pass_and_watching_goes_on() {
         let mut q = watching();
-        let (reply, pass) = q.take(b"\x1b[?9001h\x1b[?1004h\x1b[6nhello");
+        let (reply, pass) = taken(&mut q, b"\x1b[?9001h\x1b[?1004h\x1b[6nhello");
         assert!(reply.is_some());
         assert_eq!(&*pass, b"\x1b[?9001h\x1b[?1004hhello");
     }
 
     #[test]
+    fn a_window_shown_or_hidden_ahead_of_the_query_passes_and_watching_goes_on() {
+        for window in [&b"\x1b[1t"[..], b"\x1b[2t"] {
+            let mut q = watching();
+            let (reply, pass) = taken(&mut q, window);
+            assert_eq!(reply, None);
+            assert_eq!(pass, window);
+            let (reply, pass) = taken(&mut q, b"\x1b[6n\x1b[c\x1b[?1004h\x1b[?9001h");
+            assert_eq!(reply.as_deref(), Some(&b"\x1b[1;1R"[..]));
+            assert_eq!(pass, b"\x1b[c\x1b[?1004h\x1b[?9001h");
+        }
+    }
+
+    #[test]
+    fn a_window_sequence_split_ahead_of_the_query_is_held_until_it_completes() {
+        for split in 1..4 {
+            let mut q = watching();
+            let (reply, pass) = taken(&mut q, &b"\x1b[1t"[..split]);
+            assert_eq!((reply, &*pass), (None, &b""[..]), "split {split}");
+            let rest = [&b"\x1b[1t"[split..], b"\x1b[6nafter"].concat();
+            let (reply, pass) = taken(&mut q, &rest);
+            assert!(reply.is_some(), "split {split}");
+            assert_eq!(pass, b"\x1b[1tafter", "split {split}");
+        }
+    }
+
+    #[test]
+    fn any_other_window_sequence_ends_watching() {
+        let mut q = watching();
+        let (reply, pass) = taken(&mut q, b"\x1b[8;24;80t\x1b[6n");
+        assert_eq!(reply, None);
+        assert_eq!(pass, b"\x1b[8;24;80t\x1b[6n");
+    }
+
+    #[test]
     fn a_mode_setting_split_across_reads_is_held_until_it_completes() {
         let mut q = watching();
-        let (reply, pass) = q.take(b"\x1b[?9001h\x1b[?10");
+        let (reply, pass) = taken(&mut q, b"\x1b[?9001h\x1b[?10");
         assert_eq!(reply, None);
         assert_eq!(&*pass, b"\x1b[?9001h");
-        let (reply, pass) = q.take(b"04h\x1b[6");
+        let (reply, pass) = taken(&mut q, b"04h\x1b[6");
         assert_eq!(reply, None);
         assert_eq!(&*pass, b"\x1b[?1004h");
-        let (reply, pass) = q.take(b"n");
+        let (reply, pass) = taken(&mut q, b"n");
         assert!(reply.is_some());
         assert!(pass.is_empty());
     }
@@ -1645,11 +1801,11 @@ mod tests {
     #[test]
     fn any_other_sequence_ahead_of_the_query_ends_watching() {
         let mut q = watching();
-        let (reply, pass) = q.take(b"\x1b[?25h\x1b[31m\x1b[6n");
+        let (reply, pass) = taken(&mut q, b"\x1b[?25h\x1b[31m\x1b[6n");
         assert_eq!(reply, None);
         assert_eq!(&*pass, b"\x1b[?25h\x1b[31m\x1b[6n");
         let mut q = watching();
-        let (reply, pass) = q.take(b"\x1b[?6n\x1b[6n");
+        let (reply, pass) = taken(&mut q, b"\x1b[?6n\x1b[6n");
         assert_eq!(reply, None, "a private query is not a mode setting");
         assert_eq!(&*pass, b"\x1b[?6n\x1b[6n");
     }
@@ -1659,7 +1815,7 @@ mod tests {
         let mut q = watching();
         let mut long = b"\x1b[?".to_vec();
         long.extend(std::iter::repeat_n(b'1', 64));
-        let (reply, pass) = q.take(&long);
+        let (reply, pass) = taken(&mut q, &long);
         assert_eq!(reply, None);
         assert_eq!(&*pass, &long[..]);
     }
@@ -1667,8 +1823,8 @@ mod tests {
     #[test]
     fn a_held_prefix_that_turns_out_not_to_be_the_query_is_handed_on_whole() {
         let mut q = watching();
-        assert!(q.take(b"\x1b[").1.is_empty());
-        let (reply, pass) = q.take(b"31mred");
+        assert!(taken(&mut q, b"\x1b[").1.is_empty());
+        let (reply, pass) = taken(&mut q, b"31mred");
         assert_eq!(reply, None);
         assert_eq!(&*pass, b"\x1b[31mred");
     }
@@ -1676,17 +1832,84 @@ mod tests {
     #[test]
     fn a_held_prefix_is_handed_on_at_the_end() {
         let mut q = watching();
-        assert!(q.take(b"\x1b[6").1.is_empty());
+        assert!(taken(&mut q, b"\x1b[6").1.is_empty());
         assert_eq!(q.finish(), b"\x1b[6");
         assert!(q.finish().is_empty());
     }
 
     #[test]
-    fn nothing_is_watched_without_a_reply() {
-        let mut q = StartupQuery::new(None);
-        let (reply, pass) = q.take(b"\x1b[6n");
+    fn a_start_handed_on_as_read_is_not_handed_on_again_at_the_end() {
+        let mut watch = StartupWatch::new(None);
+        assert_eq!(*watch.take(b"\x1b[6").output, *b"\x1b[6");
+        assert!(watch.finish().is_empty());
+    }
+
+    #[test]
+    fn an_ended_watch_answers_nothing() {
+        let mut q = StartupWatch::over();
+        let (reply, pass) = taken(&mut q, b"\x1b[6n");
         assert_eq!(reply, None);
         assert_eq!(&*pass, b"\x1b[6n");
+    }
+
+    fn sends_no_repaint(reads: &[&[u8]]) -> bool {
+        let [withheld, passed] = [Some(b"\x1b[1;1R".to_vec()), None].map(|reply| {
+            let passes = reply.is_none();
+            let mut watch = StartupWatch::new(reply);
+            let shown = reads.iter().map(|read| {
+                let taken = watch.take(read);
+                assert!(!passes || *taken.output == **read, "{read:?}");
+                taken.no_repaint
+            });
+            let shown = shown.filter(|no_repaint| *no_repaint).count();
+            assert!(!passes || watch.finish().is_empty());
+            assert!(shown <= 1, "{reads:?}");
+            shown == 1
+        });
+        assert_eq!(withheld, passed, "{reads:?}");
+        withheld
+    }
+
+    const NEWER_CONSOLE: &str = "\x1b[1t\x1b[6n\x1b[c\x1b[?1004h\x1b[?9001h";
+
+    #[test]
+    fn a_console_that_asks_for_attributes_right_after_the_query_sends_no_repaint() {
+        let newer = NEWER_CONSOLE.as_bytes();
+        assert!(sends_no_repaint(&[newer]));
+        for split in 1..newer.len() {
+            let (first, rest) = newer.split_at(split);
+            assert!(sends_no_repaint(&[first, rest]), "split {split}");
+        }
+        let bytes: Vec<&[u8]> = newer.chunks(1).collect();
+        assert!(sends_no_repaint(&bytes));
+        assert!(sends_no_repaint(&[b"\x1b[6n\x1b[c"]));
+    }
+
+    #[test]
+    fn a_console_that_does_not_ask_for_attributes_there_is_taken_to_repaint() {
+        let built_in: [&[&[u8]]; 3] = [
+            &[
+                b"\x1b[6n",
+                b"\x1b[?9001h\x1b[?1004h",
+                b"\x1b[m\x1b]0;a.exe\x07\x1b[?25h",
+            ],
+            &[b"\x1b[?9001h\x1b[?1004h", b"\x1b[6n", b"\x1b[m"],
+            &[b"\x1b[6n\x1b[?9001h\x1b[?1004h\x1b[c"],
+        ];
+        for reads in built_in {
+            assert!(!sends_no_repaint(reads), "{reads:?}");
+        }
+        for reads in [
+            &[&b"\x1b[c"[..], b"\x1b[6n\x1b[c"][..],
+            &[b"\x1b[6n", b"hello\x1b[c"],
+            &[b"\x1b[6n", b"hello", b"\x1b[c"],
+            &[b"hello\x1b[6n\x1b[c"],
+            &[b"\x1b[6n\x1b[", b"\x1b[c"],
+            &[b"\x1b[6n\x1b[>c"],
+            &[b"\x1b[6n"],
+        ] {
+            assert!(!sends_no_repaint(reads), "{reads:?}");
+        }
     }
 
     /// Passes the pty's reads through until the output has carried [`MARK`], then answers the next
@@ -1735,11 +1958,11 @@ mod tests {
             }
         }
         let target = if raw {
-            Target::Raw(Arc::new(Raw::new(Box::new(Discard), TakeSize::AtOnce)))
+            Target::Raw(Arc::new(Raw::new(Box::new(Discard), TakeSize::here())))
         } else {
             Target::Frame(Arc::new(Frame::new(
-                Session::new(justerm_core::Engine::new(80, 24)),
-                TakeSize::AtOnce,
+                Session::new(Engine::new(80, 24)),
+                TakeSize::here(),
                 None,
             )))
         };
@@ -1883,7 +2106,7 @@ mod tests {
         scripted_into(Target::Raw(Arc::new(raw)), sink, options)
     }
 
-    fn scripted_frame(listener: &Listener, take: TakeSize) -> (Pty, mpsc::Sender<&'static str>) {
+    fn frame_into(listener: &Listener, take: TakeSize, engine: Engine) -> (Target, Options) {
         let on_resized: OnResized = Box::new({
             let mut listener = listener.clone();
             move |cols, rows| listener.resized(cols, rows)
@@ -1897,9 +2120,13 @@ mod tests {
             })),
             ..Options::default()
         };
-        let session = Session::new(justerm_core::Engine::new(80, 24));
-        let frame = Frame::new(session, take, Some(on_resized));
-        let (pty, chunks) = scripted_into(Target::Frame(Arc::new(frame)), listener, options);
+        let frame = Frame::new(Session::new(engine), take, Some(on_resized));
+        (Target::Frame(Arc::new(frame)), options)
+    }
+
+    fn scripted_frame(listener: &Listener, take: TakeSize) -> (Pty, mpsc::Sender<&'static str>) {
+        let (target, options) = frame_into(listener, take, Engine::new(80, 24));
+        let (pty, chunks) = scripted_into(target, listener, options);
         chunks.send(TO_THE_LAST_ROW).unwrap();
         listener.hears(&[output(TO_THE_LAST_ROW)]);
         lock(&listener.heard).clear();
@@ -1907,6 +2134,18 @@ mod tests {
     }
 
     fn scripted_into(
+        target: Target,
+        sink: &Listener,
+        options: Options,
+    ) -> (Pty, mpsc::Sender<&'static str>) {
+        let (pty, chunks) = scripted_from_the_first_read(target, sink, options);
+        chunks.send("start").unwrap();
+        sink.hears(&[output("start")]);
+        lock(&sink.heard).clear();
+        (pty, chunks)
+    }
+
+    fn scripted_from_the_first_read(
         target: Target,
         sink: &Listener,
         options: Options,
@@ -1928,9 +2167,6 @@ mod tests {
             move |_| lock(&heard).push(Heard::Exit),
         )
         .expect("spawn");
-        chunks.send("start").unwrap();
-        sink.hears(&[output("start")]);
-        lock(&sink.heard).clear();
         (pty, chunks)
     }
 
@@ -2248,6 +2484,92 @@ mod tests {
             Heard::Size(90, 20),
             output("old\x1b[Hnew"),
         ]);
+    }
+
+    #[test]
+    fn a_frame_size_is_taken_at_once_from_where_the_console_shows_it_sends_no_repaint() {
+        let listener = Listener::default();
+        let mut engine = Engine::new(80, 24);
+        engine.feed(TO_THE_LAST_ROW.as_bytes());
+        let (target, options) = frame_into(&listener, TakeSize::AtRepaint, engine);
+        let (pty, chunks) = scripted_from_the_first_read(target, &listener, options);
+        let asked = Instant::now();
+        pty.resize(100, 30);
+        chunks.send("\x1b[1t").unwrap();
+        listener.hears(&[output("\x1b[1t")]);
+        chunks.send("\x1b[6n\x1b[c\x1b[?1004h").unwrap();
+        listener.hears(&[
+            output("\x1b[1t"),
+            Heard::Size(100, 30),
+            output("\x1b[6n\x1b[c\x1b[?1004h"),
+        ]);
+        assert!(asked.elapsed() < REPAINT_WAIT, "{:?}", asked.elapsed());
+        chunks.send("\x1b[30;1H").unwrap();
+        listener.hears(&[
+            output("\x1b[1t"),
+            Heard::Size(100, 30),
+            output("\x1b[6n\x1b[c\x1b[?1004h"),
+            output("\x1b[30;1H"),
+        ]);
+        pty.resize(90, 40);
+        assert_eq!(listener.heard().last(), Some(&Heard::Size(90, 40)));
+        lock(&listener.heard).clear();
+        chunks.send("old\x1b[Hnew").unwrap();
+        listener.hears(&[output("old\x1b[Hnew")]);
+    }
+
+    #[test]
+    fn a_raw_size_is_taken_at_once_from_where_the_console_shows_it_sends_no_repaint() {
+        let sink = Listener::default();
+        let raw = Raw::new(Box::new(sink.clone()), TakeSize::AtRepaint);
+        let options = Options {
+            pump_every: Duration::from_secs(3600),
+            ..Options::default()
+        };
+        let (pty, chunks) =
+            scripted_from_the_first_read(Target::Raw(Arc::new(raw)), &sink, options);
+        let asked = Instant::now();
+        pty.resize(100, 30);
+        pty.resize(90, 20);
+        chunks.send(NEWER_CONSOLE).unwrap();
+        let startup = [
+            Heard::Size(100, 30),
+            Heard::Size(90, 20),
+            output("\x1b[1t\x1b[c\x1b[?1004h\x1b[?9001h"),
+        ];
+        sink.hears(&startup);
+        pty.resize(70, 10);
+        let heard = [&startup[..], &[Heard::Size(70, 10)]].concat();
+        sink.hears(&heard);
+        assert!(asked.elapsed() < REPAINT_WAIT, "{:?}", asked.elapsed());
+        chunks.send("old\x1b[Hnew").unwrap();
+        sink.hears(&[&heard[..], &[output("old\x1b[Hnew")]].concat());
+    }
+
+    #[test]
+    fn a_size_still_waits_for_the_repaint_of_a_console_that_asks_for_no_attributes() {
+        for raw in [false, true] {
+            let listener = Listener::default();
+            let (target, options) = if raw {
+                let raw = Raw::new(Box::new(listener.clone()), TakeSize::AtRepaint);
+                (Target::Raw(Arc::new(raw)), Options::default())
+            } else {
+                frame_into(&listener, TakeSize::AtRepaint, Engine::new(80, 24))
+            };
+            let (pty, chunks) = scripted_from_the_first_read(target, &listener, options);
+            chunks.send("\x1b[6n\x1b[?9001h\x1b[?1004h").unwrap();
+            chunks.send(TO_THE_LAST_ROW).unwrap();
+            let query = if raw { "" } else { "\x1b[6n" };
+            let startup = [
+                output(&format!("{query}\x1b[?9001h\x1b[?1004h")),
+                output(TO_THE_LAST_ROW),
+            ];
+            listener.hears(&startup);
+            pty.resize(100, 30);
+            chunks.send("old\x1b[Hnew").unwrap();
+            let resized = [output("old"), Heard::Size(100, 30), output("\x1b[Hnew")];
+            listener.hears(&[&startup[..], &resized].concat());
+        }
     }
 
     struct WatchedMaster {

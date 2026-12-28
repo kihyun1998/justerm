@@ -145,7 +145,9 @@ through `Options::pump_every`. The timer paces **frames only**. Two things are d
   #1045: with the reply, output arrived and the child exited in 352 ms; unanswered, there was neither
   in 8 s. So a reply paced with frames would hold the child for a whole period. In Raw mode, with no
   engine, the reader answers that start-up query itself, from the consumer's `Options::start_cursor`
-  (#1060).
+  (#1060). A ConPTY from 1.22 on also sends `ESC[c` and holds the child until it is answered or a
+  time runs out (#1124, ADR-0034 S12); the engine answers it, and in Raw mode the consumer's terminal
+  does.
 - **Exit detection** polls on its own short tick (at most 50 ms), so a long period does not delay
   noticing that the child is gone.
 

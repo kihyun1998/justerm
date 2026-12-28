@@ -196,7 +196,8 @@ is the consumer-facing contract. No record governs it.
   (maintainer, 2026-11-09, #1100, shown the measurements below), through
   `ReflowDims::grow_from_history` into the same floor. It is for a consumer with a ConPTY in front
   of the engine: conhost repaints the screen from its own buffer after a resize, so what moved from
-  the scrollback onto the screen is overwritten. The engine does not detect a ConPTY, which core's
+  the scrollback onto the screen is overwritten. A newer ConPTY sends no repaint but still addresses
+  rows of its own screen, so its next output overwrites the same lines ([PTY loop](pty.md), #1124). The engine does not detect a ConPTY, which core's
   no-I/O boundary rules out. Measured on Windows 11 26200 with the setting on and off, through a
   real ConPTY: a full 80x24 screen grown to 30 rows lost 6 of 40 printed lines with it on and none
   off; 40 lines of 100 cells widened 80 → 120 lost 12 with the row-grow-only version of the setting
@@ -325,7 +326,7 @@ rows rather than within one.
 - **Nothing in the family turns `grow_from_history` off yet** (#1100 left the wiring out, maintainer
   2026-11-09), so a ConPTY consumer still loses lines on a grow until `justerm-pty` or the consumer
   does.
-- **A resize during ConPTY output loses no row through `Pty::resize`, with one shape left** (#1104):
+- **A resize during the built-in console's output loses no row through `Pty::resize`, with one shape left** (#1104):
   it holds the engine resize for the console's repaint where that matters, and a resize that widens
   and removes rows at once is the exception ([PTY loop](pty.md)). An `Engine::resize` called directly,
   or `Pty::resize_screen`, is still ahead of the console. A real SSH session was not measured.

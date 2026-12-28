@@ -3845,6 +3845,23 @@ microsoft/terminal is not in the pinned corpus; these were read at tag `v1.21.32
 | `portable-pty` passes `PSEUDOCONSOLE_RESIZE_QUIRK`, so the resize keeps the buffer's own invalidations rather than invalidating everything; measured, every shape repainted from `ESC[H` | microsoft/terminal `0c98216`, portable-pty 0.9.0 | `src/renderer/vt/state.cpp:306-313`; `src/win/psuedocon.rs:87-89` |
 | A frame moving to (0,0) emits cursor home | microsoft/terminal `0c98216` | `src/renderer/vt/XtermEngine.cpp:252-256` |
 
+## What a ConPTY asks at start, and which one repaints (#1124, verified 2026-12-28)
+
+microsoft/terminal is not in the pinned corpus; read at the tags named and at `main` `105bb39`. The
+measured rows are the crate's own reads, three runs each in Frame mode and in Raw mode.
+
+| Fact | Source | Where |
+|---|---|---|
+| `ESC[6n` (where the cursor is inherited), `ESC[c`, `ESC[?1004h`, `ESC[?9001h` go out in one write, and the child is not connected until `ESC[c` is answered or a time runs out: 3000 ms, later 1000 ms | microsoft/terminal `v1.22.10352.0`, `105bb39` | `src/host/VtIo.cpp:164-198`; `:180-224` |
+| 1.12 and 1.17 send `ESC[?9001h ESC[?1004h` before `ESC[6n` | microsoft/terminal v1.12, v1.17 (read at #1060, unpinned) | `src/host/VtIo.cpp` |
+| 1.21 sends `ESC[6n`, waits for its answer without a limit, and never sends `ESC[c` | microsoft/terminal `v1.21.3231.0` | `src/host/VtIo.cpp:244-256` |
+| A console window shown or hidden is sent as `ESC[1t` or `ESC[2t`, in a write of its own | microsoft/terminal `105bb39` | `src/host/VtIo.cpp:759-764` |
+| `ESC[c` at start and a repainting engine (`src/renderer/vt`) never occur together: over the first and last tag of each of 1.19 to 1.26, the first is there from 1.22 on and the second up to 1.21 | microsoft/terminal, those tags | a script over the files, #1124 |
+| `conpty.dll` starts `OpenConsole.exe` from its own folder, or from `x64`, `arm64` or `x86` below it, and the system's `conhost.exe` when neither is there | microsoft/terminal `105bb39` | `src/winconpty/winconpty.cpp:49-99` |
+| `portable-pty` opens `conpty.dll` by its bare name and falls back to `kernel32.dll` | portable-pty 0.9.0 | `src/win/psuedocon.rs`, `load_conpty` |
+| Measured, newer: `ESC[1t`, then `ESC[6n ESC[c ESC[?1004h ESC[?9001h` in one read | ConPTY 1.25.260303002 | #1124 |
+| Measured, built in: `ESC[6n`, then `ESC[?9001h ESC[?1004h`; the same with `conpty.dll` beside the program and no `OpenConsole.exe` | conhost 10.0.26100.10248 | #1124 |
+
 ## Output while scrolled up, and a setting that returns the view (#1112, verified 2026-12-15)
 
 xterm at `6380a3e` (`../.refs/xterm`).

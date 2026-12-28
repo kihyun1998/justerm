@@ -35,7 +35,8 @@ OS call in the family lives here.
   its #1094 amendment S1–S3 (the screen and the child resize apart; a drag back to the child's size
   is still signalled), its #1104 amendment S4 (a Windows resize can wait for the repaint), its
   #1122 amendment S5–S7 (a Raw mode sink is told when to take a size), and its #1123 amendment S8–S9
-  (a Frame mode consumer hears the sizes the engine takes).
+  (a Frame mode consumer hears the sizes the engine takes), and its #1124 amendment S10–S12 (with a
+  newer ConPTY a size is taken at once).
 - [ADR-0030 — which directory owns what](../../adr/0030-which-directory-owns-what.md) — the
   `justerm-pty/` row and its 2026-10-12 re-open note.
 - `docs/architecture.md` §Cadence — the timer paces frames only; replies and exit detection are off it.
@@ -95,14 +96,60 @@ that took them.
   consumer's `report_*` or bytes fed through `Session::edit`. Pacing them with frames would hold a
   Windows child for a whole period, because a ConPTY asks `ESC[6n` before the child may run. Measured
   (#1045): answered, the child exited in 352 ms; unanswered, nothing happened in 8 s.
-- **On Windows, conhost is the console's terminal.** Measured (#1046):
+- **On Windows, the built-in conhost is the console's terminal.** Measured (#1046):
   - conhost answered the child's DA1 itself, with `?61;6;7;21;22;23;24;28;32;42c`, never forwarding
     it;
   - it consumed a VT reply that arrived as input (`ESC[0n`), so the child read an empty line.
 
-  The engine's replies therefore matter on Windows only for conhost's own queries, such as the
-  start-up `ESC[6n`. `a_query_from_the_child_is_answered` and
-  `a_reply_the_pump_drains_reaches_the_child` run on Unix only, where the tty passes the bytes through.
+  With it the engine's replies therefore matter only for conhost's own queries, such as the
+  start-up `ESC[6n`. The newer ConPTY passes a child's `ESC[6n` and `ESC[c` on (one run each, #1124
+  review), and asks `ESC[6n` itself when the child reads its cursor after a resize: unanswered in Raw
+  mode, that read took 501 to 512 ms and gave the old row in 3 of 3 runs.
+  `a_query_from_the_child_is_answered` and `a_reply_the_pump_drains_reaches_the_child` run on Unix only, where the tty passes the bytes through.
+
+**Which console**
+- **On Windows the pty learns from the first bytes whether its console repaints** (#1124, S11).
+  `TakeSize::here` starts every Windows pty at `AtRepaint`, and `StartupWatch` reads the start of the
+  raw output. `ESC[c` directly after `ESC[6n` is the newer ConPTY, which sends nothing again after a
+  resize; the reader then calls `Target::take_sizes_at_once` before it hands that read on, which sets
+  `AtOnce`. A size still waiting is taken before that read is fed: in Frame mode there and then, in Raw
+  mode by `feed_raw`, for which every waiting size is now due. Anything else leaves the pty as it was.
+  Which versions send what: Reference behaviour, below.
+  - In Frame mode it is set under the Session's lock, which `Pty::resize` holds too, so a size is either
+    waiting when it is set, and is taken, or sees `AtOnce`.
+  - In Frame mode the watch only reads: every chunk is fed as it came. In Raw mode it also withholds
+    the query (**Raw mode**, below).
+  - `ESC[c` is matched only directly after the query, over as many reads as it takes
+    (`Awaited::Attributes` counts the bytes read). A later one can be the child's.
+  - The files beside the program decide nothing here. `conpty.dll` without `OpenConsole.exe` opened
+    with the built-in console's bytes in 6 of 6 runs.
+- **What it gains**, measured 2026-12-28 with ConPTY 1.25.260303002 beside the program, against conhost
+  10.0.26100.10248 with the same probe. *During output*: 9,000 lines of 43 cells (fit) or 3,000 of 162
+  (wrap) from 120x40, eight resize sequences. *After it*: one resize of seven from 80x24 after forty
+  lines of 100 cells. `set_grow_from_history(false)`. Runs with a line, or part of one, lost or doubled:
+
+  | | fit | wrap | after output | whole lines lost or doubled | last size taken, median / max |
+  |---|---|---|---|---|---|
+  | newer, Frame mode | 0 of 80 | 0 of 80 | 0 of 70 | none | 3 / 119 ms |
+  | newer, Raw mode | 0 of 80 | 4 of 80 | 0 of 70 | none | 8 / 74 ms |
+  | built in, Frame mode | 2 of 24 | 21 of 24 | 3 of 21 | in 23 runs | 13 / 104 ms |
+  | built in, Raw mode | 4 of 24 | 7 of 24 | 15 of 21 | in 14 runs | 16 / 90 ms |
+
+  The time counts from the first request of a sequence, whose own gaps are up to 60 ms. Before this
+  change Raw mode on the newer one took 521 / 604 ms (3 runs a cell). The 4 are cells of the line being
+  printed, which the engine cuts when it narrows
+  ([ADR-0035](../../adr/0035-the-cursors-logical-line-is-not-reflowed.md)).
+- **`grow_from_history` has to be off behind the newer ConPTY too** (#1124 review). It sends no
+  repaint, but it still addresses rows of its own screen. Measured in Frame mode from 80x24, five runs
+  each, the resize after the output and then one line of input: 80x34 after 60 lines of 40 cells lost 2
+  lines in 5 of 5 with the setting on, 120x24 after 40 lines of 100 cells 2 in 5 of 5, and 80x34 after
+  those 1 in 5 of 5; none with it off. After the input the console wrote `ESC[24;1H` while the engine,
+  which had pulled ten lines down, had its cursor on row 34. **Right after the resize every line is still
+  there**, so a count has to come after the next input. The same at 0.38.0. Not measured in Raw mode,
+  where the consumer's terminal has its own rule.
+- **Full-screen programs on the newer ConPTY came out right** (#1124, before the change was written, with
+  the order it now has): an alternate-screen program over five resize sequences in 40 of 40 runs, its
+  last frame and the main screen after it, and vim against a vim opened at the final size in 12 of 12.
 
 **Size**
 - **Resize is engine first, then the pty at the adopted size**, except the Windows case below. The engine widens a too-narrow width to
@@ -113,7 +160,7 @@ that took them.
   saturates both axes at `u16::MAX`. On Windows that is still too wide past 32767: `portable-pty`
   0.9.0 casts each axis `as i16` for the ConPTY (`win/conpty.rs`, read at #1094), the resize fails,
   and the error is dropped, so the child keeps its old size. No UI produces such a width.
-- **On Windows a resize with the cursor on the last row and no rows removed waits for the console's repaint** (#1104, maintainer 2026-11-09;
+- **With the built-in console a resize with the cursor on the last row and no rows removed waits for its repaint** (#1104, maintainer 2026-11-09;
   [ADR-0034](../../adr/0034-the-family-owns-the-pty-loop-and-the-session-lives-in-core.md) amendment
   S4). There `Pty::resize` tells the pseudo-terminal first and stores the adopted size in
   `DeferredResize`; `feed_session` finds the next `REPAINT_START` (`ESC[H`), even split across reads,
@@ -139,10 +186,8 @@ that took them.
     bytes for the first. `Pump::hand_over_due_resize` applies it, and the exit path applies what is
     still waiting. Another `Pty::resize` replaces the size; `Pty::resize_screen` drops it;
     `Pty::resize_child` tells it.
-  - **The rule rests on conhost's repaint opening with `ESC[H`**, measured on the system conhost.
-    `portable-pty` prefers a `conpty.dll` deployed beside the application, which was not measured and
-    is not shipped by penterm (2026-11-09); a host with no such repaint would wait the 500 ms bound on
-    every resize.
+  - **The rule rests on conhost's repaint opening with `ESC[H`**, measured on the system conhost. A
+    console with no repaint that is not recognised (**Which console**, above) waits the 500 ms bound.
   - An `ESC[H` of an ordinary frame while a size waits applies the size early, which is the old
     engine-first order and no worse than before.
 - **A drag can reflow the screen without telling the child** (#1094). `resize_screen` resizes the
@@ -167,10 +212,11 @@ that took them.
   the one the pty holds (`MasterPty::get_size`). `screen_moved` is set by a `resize_screen` that
   changed the adopted size and cleared by every tell, so a repeated `resize_child`, or one after a
   same-size `resize_screen` (a width clamped to `MIN_COLUMNS` both times), signals nothing: each
-  extra signal is one more redraw bash 5.0/5.1 may leave a row behind for. A ConPTY needs none: conhost
-  repaints on a same-size `ResizePseudoConsole` (#1094 lens, Windows 11). macOS is unmeasured; the
+  extra signal is one more redraw bash 5.0/5.1 may leave a row behind for. The built-in
+  conhost needs none: it repaints on a same-size `ResizePseudoConsole` (#1094 lens, Windows 11). The
+  newer ConPTY does not (Known holes, below). macOS is unmeasured; the
   signal is sent there too.
-  - A ConPTY repaints the lines it holds after a pseudo-terminal resize (`ESC[H`, then each line
+  - The built-in console repaints the lines it holds after a pseudo-terminal resize (`ESC[H`, then each line
     again), measured on Windows 11 26200 at #1094 through a Raw sink. So a test counting the
     child's lines counts only output from before the resize
     (`raw_mode_has_no_screen_to_resize_apart_from_the_child`). The repaint is also why
@@ -263,7 +309,8 @@ that took them.
   - **`REPAINT_WAIT` bounds each size on its own**, from its own request. `Raw::release` restarts it when
     a pause ends, and only then, so a consumer that calls `Pty::resume` with nothing paused does not
     push it back. The reader and the pump both hand over a size that is due.
-  - **Where there is no repaint, a size is due at once** (`TakeSize::AtOnce`: macOS and Linux). It goes
+  - **Where there is no repaint, a size is due at once** (`TakeSize::AtOnce`: macOS, Linux and a newer
+    ConPTY). It goes
     before the next chunk or on the pump's next pass, also while reading is paused, since nothing in
     the unread output marks a point.
   - **Three locks, taken in the order `asking` → `waiting` and `state` → `waiting`.** `state` is the
@@ -321,9 +368,9 @@ that took them.
   child, and the child does not run until it is answered. Left to the consumer, the answer has to
   cross the consumer's UI: PenTerm's xterm.js answers through the same input path as typing, which a
   login procedure keeps closed from spawn, so the shell never started. Measured on Windows 11 26200
-  (#1060 triage): unanswered, the child did not start in 8 s; conhost answers a *child's* CPR itself
-  and never forwards it, so the start-up query is the only `ESC[6n` a Windows Raw sink ever saw, and it
-  was the first bytes of output; conhost adopts the position it is told (answered `10;5`, a child that
+  (#1060 triage): unanswered, the child did not start in 8 s; the built-in conhost answers a *child's*
+  CPR itself and never forwards it, so with it the start-up query is the only `ESC[6n` a Raw sink ever
+  saw, and it was the first bytes of output; conhost adopts the position it is told (answered `10;5`, a child that
   printed `START` then asked read back `10;10`).
 - **What the reader answers is the consumer's fact, `Options::start_cursor`** (P2). conhost draws from
   the answer, so `1;1` is right only for a fresh terminal; PenTerm's default local reconnect keeps the
@@ -332,10 +379,10 @@ that took them.
   type would swap silently; `cursor_report` adds the 1 and clamps to the size. Frame mode never reads
   it: the engine answers from its own cursor.
 - **The start-up query is matched on the raw bytes, before the decoder** (P3). It is conhost's output,
-  not the child's encoding, and withheld bytes must not enter a stateful decoder. Only DEC private
+  not the child's encoding, and withheld bytes must not enter a stateful decoder. Only a window shown or
+  hidden (`ESC[1t`, `ESC[2t`; the newer ConPTY sends the first, #1124, S12) and DEC private
   mode settings (`ESC[?…h`/`l`) may come before it, because conhost's order differs by version
-  (microsoft/terminal `src/host/VtIo.cpp`: v1.12 and v1.17 send `ESC[?9001h` with `ESC[?1004h`
-  *before* `ESC[6n`, v1.21 after it, `main` sends `ESC[6n` first then DA1, `?1004h`, `?9001h`);
+  (Reference behaviour, below);
   Windows 10's inbox conhost is of the older line, so a "first bytes only" match would hang there.
   Those settings are handed on as they come; any other byte ends watching, so a later `ESC[6n` always
   reaches the sink. A read that ends inside the query or a setting holds those bytes (a setting at most
@@ -380,15 +427,15 @@ that took them.
   `OnResized`, `Options::on_resized`, `OnTick`, `RawSink`, `Flow`, `Exit::read_error`, `Exit::success`, `Pty::spawn`, `Pty::spawn_raw`,
   `Pty::session`, `Pty::resume`, `Pty::write`, `Pty::resize`, `Pty::resize_screen`,
   `Pty::resize_child`, `Pty::tell_child`, `Pty::screen_moved`, `Pty::terminate`, `Target`, `Raw`,
-  `Frame`, `Frame::resize`, `Frame::take_deferred`, `grid_size`, `DeferredResize`,
+  `Target::waits_for_a_repaint`, `Target::take_sizes_at_once`, `Frame`, `Frame::resize`, `Frame::take_deferred`, `grid_size`, `DeferredResize`,
   `DeferredResize::find_repaint`, `REPAINT_START`,
   `REPAINT_WAIT`, `CURSOR_HIDE`, `completes`, `Pump::hand_over_due_resize`, `RawSink::resized`,
   `TakeSize`, `WaitingSizes`, `WaitingSizes::find_point`, `Raw::release`, `Raw::hand_over_due_sizes`,
   `Raw::end`, `hand_over_output`, `RawState`, `ChildState`, `Input`, `Master`, `start`, `start_with`, `pty_size`, `write_back`,
   `spawn_writer`, `Reading`, `spawn_reader`, `decode_and_feed`, `feed`, `feed_raw`, `feed_session`, `observe_and_feed`,
-  `Pump::run`, `Pump::pump`, `Pump::wait_until_the_reader_is_idle`, `StartupQuery`, `Lead`, `lead`,
-  `STARTUP_QUERY`, `MODE_SETTING_LEAD`, `MAX_MODE_SETTING`, `cursor_report`, `EXIT_POLL`,
-  `DRAIN_AFTER_EXIT`, `READER_IDLE`; its unit tests drive `StartupQuery` at every split point and
+  `Pump::run`, `Pump::pump`, `Pump::wait_until_the_reader_is_idle`, `StartupWatch`, `Awaited`, `StartupRead`, `Lead`, `lead`,
+  `STARTUP_QUERY`, `ATTRIBUTES_QUERY`, `WINDOW_VISIBILITY`, `MODE_SETTING_LEAD`, `MAX_MODE_SETTING`, `cursor_report`, `EXIT_POLL`,
+  `DRAIN_AFTER_EXIT`, `READER_IDLE`; its unit tests drive `StartupWatch` at every split point and
   inject a failing reader through `start_with` (`a_failed_read_is_reported_on_the_exit`), or a scripted
   one, which proves the order of `output` and `resized`, and of `on_output` and `on_resized`, under
   either `TakeSize` on every OS
@@ -399,10 +446,10 @@ that took them.
 
 ## Reference behaviour
 
-No row in `docs/agents/reference-facts.md`. The comparisons this territory made are attributed to
-their own sources:
-- conhost's start-up order per version — microsoft/terminal `src/host/VtIo.cpp`, read at #1060
-  (unpinned);
+- [What a ConPTY sends across a resize](../../agents/reference-facts.md#what-a-conpty-sends-across-a-resize-1104-verified-2026-11-09) (#1104)
+- [What a ConPTY asks at start, and which one repaints](../../agents/reference-facts.md#what-a-conpty-asks-at-start-and-which-one-repaints-1124-verified-2026-12-28) (#1124)
+
+The other comparisons this territory made are attributed to their own sources:
 - dropping the slave after spawn — node-pty, portable-pty, alacritty and creack/pty drop it;
   pexpect#662 was closed unfixed; Go's `cmd/go` tests delay the child's exit instead (#1057,
   unpinned);
@@ -435,6 +482,14 @@ crate is where it is discharged.
 
 ## Known holes / open
 
+- **No test runs on a newer ConPTY** (#1124). Its two files are not in the repository, so CI never sees
+  one: the unit tests give `StartupWatch` the bytes it was measured to send and prove the order that
+  follows, and what it does after a resize was measured by hand on one Windows 11 machine. Not measured:
+  Windows 10, arm64, a shell other than Windows PowerShell 5.1, and a version other than
+  1.25.260303002. `conhost_adopts_the_start_cursor` fails with the two files beside the test binary,
+  since its child's `ESC[6n` then reaches a sink that does not answer.
+- **The holes below about lost or doubled lines are the built-in console's.** With the newer one neither
+  mode lost or doubled a whole line (**Which console**, above).
 - **A resize that widens and removes rows at once is still engine-first** (#1104): during output it
   lost a row in 2 of 20 sessions, and a 20-cell piece came out twice in 15 of 20 (17 of 20 straight
   after a burst, with none lost). Taking the rows first and waiting for the width lost none but
@@ -474,7 +529,16 @@ crate is where it is discharged.
   no wrapped line.
 - **Raw mode's point was not measured** with a full-screen program or the alternate screen, with
   PowerShell 7, cmd, WSL or Git Bash as the child, on Windows 10 or a Windows 11 build other than
-  26300, or with a bundled `conpty.dll` (#1122).
+  26300 (#1122). With a newer ConPTY the point is not used.
+- **On the newer ConPTY a drag that comes back to the child's size leaves the screen cut** (#1124).
+  Measured with `resize_screen` 80 → 40 → 80 and then `resize_child`, under a line of 70 cells, on the
+  main and the alternate screen: 39 of its 68 `x` were left in 3 of 3 runs, and none was lost with the
+  built-in console, which repaints. The same at 0.38.0. A child reading its console's input got no size
+  event for that `resize_child` on either console (3 of 3; a changed size gave one), so a full-screen
+  program does not redraw either. ADR-0034's S2 left Windows without a signal because conhost repaints.
+  What to do about it is the maintainer's. The same 80 → 40 → 80 through `Pty::resize` left the same 39
+  on both screens (3 of 3; the built-in console restored the main screen's line and not the alternate
+  screen's), but there the child is told each size and can redraw.
 - **A drag on Windows is still engine-first** (#1104): `Pty::resize_screen` resizes the engine with
   the console unaware, so output around the later `Pty::resize_child` can lose a row as `Pty::resize`
   did. Not measured for this path. penterm does not call `resize_screen` (2026-11-09).
@@ -515,10 +579,8 @@ crate is where it is discharged.
   one piece, so no real-process test reaches it. Mode settings ahead of the query are reached for
   real on `windows-latest` (10.0.26100), which sent them first in all 138 runs of #1116's probe, so
   every Windows Raw real-process test in CI takes that path; Windows 11 26200 sends the query first.
-- **conhost's `main` also sends DA1 (`ESC[c`) at start, after the cursor query** (microsoft/terminal
-  `src/host/VtIo.cpp`), and does not wait for its answer. In Raw mode it reaches the sink, and the
-  consumer's terminal answers it into the child's input. No shipped build measured here sends it
-  (Windows 11 26200 does not), so what conhost does with that answer is unmeasured.
+- **In Raw mode the newer ConPTY's `ESC[c` is the consumer's to answer** (maintainer, #1124; what an
+  unanswered one costs is in ADR-0034 S12). The pty answers only the start-up cursor query.
 - **The "nothing after `on_exit`" tests run on Linux only, and the Raw DA1 and CPR tests on Unix only.**
   The first need a grandchild writing after the child's exit (a ConPTY ends with its pseudo-console;
   macOS fails the write with `EIO`); the second is the conhost reason above.

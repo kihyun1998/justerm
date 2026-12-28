@@ -343,3 +343,64 @@ takes must not be held around anything that takes the session's. Running it on t
 only would let output fed at the new size reach `on_output` first.
 
 What this does not decide: when the engine takes a size. S4 stands.
+
+## Amended 2026-12-28, #1124: with a newer ConPTY a size is taken at once
+
+**S10 — Where the console sends no repaint after a resize, a size is taken at once in both modes, as on
+macOS and Linux; and an application chooses that console by shipping it.** In Frame mode the engine
+takes the size and the console hears it after, with S8's order kept. In Raw mode `RawSink::resized`
+comes without waiting for S6's point. A size already waiting when the console is recognised is taken
+then. `justerm-pty` neither ships nor needs the two files (`conpty.dll`, `OpenConsole.exe`); without
+them S4 and S6 stand unchanged, and so does the loss that remains with the built-in console. **A
+judgement made by the maintainer** on #1124 (2026-12-28), Raw mode included at its confirm stop.
+Decided on these measurements (one Windows 11 machine, conhost 10.0.26100.10248 against ConPTY
+1.25.260303002, the engine first at every size, 5 runs a cell; a run counts when a line or part of one
+was lost or doubled):
+
+| | during output, lines that fit | during output, lines that wrap | one resize after output |
+|---|---|---|---|
+| built-in console | 22 of 40 | 40 of 40 | 17 of 35 |
+| newer ConPTY | 0 of 40 | 11 of 40 | 0 of 35 |
+
+The 11 are 7 to 27 cells missing from the line being printed, which the engine cuts with no console at
+all ([ADR-0035](0035-the-cursors-logical-line-is-not-reflowed.md)); no whole line was lost or doubled.
+
+Rejected, each measured on the same shapes or counted:
+- *a better point in the built-in console's bytes*, built and not committed: 3 of 160 runs wrong during
+  output, but 13 of 105 after it, and it rests on a byte order nobody documents;
+- *starting the built-in `conhost.exe` with its hidden `--resizeQuirk`*: no repaint, and 32 of 40, 38 of
+  40 and 9 of 35 wrong;
+- *a console server of the family's own*: Microsoft's is about 53,000 lines of C++ for the parts counted,
+  over an undocumented driver.
+
+**S11 — The console is recognised by its first bytes: `ESC[c` directly after its start-up `ESC[6n`** (a
+derivation). Microsoft's console sends the two in one write before the child is connected, from 1.22 on,
+which is where its repainting engine was removed; no version read has both or neither
+([the versions read](../agents/reference-facts.md#what-a-conpty-asks-at-start-and-which-one-repaints-1124-verified-2026-12-28)).
+File names cannot tell: `conpty.dll` starts the built-in `conhost.exe` when `OpenConsole.exe` is missing,
+older files still repaint, and Windows may take the newer console in. The built-in console never opens
+that way and answers a child's `ESC[c` itself, so a console that is not recognised costs a wait or
+0.38.0's behaviour, never lines.
+
+**S12 — The start-up query is also looked for behind `ESC[1t` and `ESC[2t`** (**a judgement made by the
+maintainer** during #1124, over documenting the exception). This widens P3. The newer ConPTY sends
+`ESC[1t` first, which ended the watch: the query reached the sink and `Options::start_cursor` was not
+used. Measured with a start cursor of row 5, column 3, two runs each: a child on the newer ConPTY read
+row 0, column 0 unless the sink's terminal answered, and row 5, column 3 on the built-in console. With
+S12 both read row 5, column 3 and the query does not reach the sink.
+
+The newer ConPTY's `ESC[c` does reach a Raw mode sink, and answering it stays the consumer's
+(maintainer, #1124). Unanswered, the first output came after 3.03 s, against 0.06 s answered. So do two
+more, which the built-in console P1 was measured on never sends: the child's own queries, and an
+`ESC[6n` the console asks when the child reads its cursor after a resize. P1 stays what it was, the
+start-up query only.
+
+S10's numbers hold with `Engine::set_grow_from_history` off. Left on, its default, the newer console
+loses lines too, at the next output after the resize: 2 lines in 5 of 5 runs of one shape, none in 5
+with it off ([the PTY note](../map/territory/pty.md)).
+
+S2 gave Windows no signal because conhost repaints on a same-size resize. The newer console does not, so
+a drag that comes back to the child's size leaves what the engine cut.
+
+What this does not decide: that drag; the loss that remains with the built-in console; and whether `Pty`
+should turn `set_grow_from_history` off itself, which #1100 left to the consumer.
