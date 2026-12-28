@@ -138,9 +138,9 @@ From the source and the dated calls below.
   `nowrap` WebKit stores a space inserted at the end of the text as U+00A0, and one U+00A0 typed between
   two letters as a space; the shell then read `cd /` as one word. Measured in the system WebKit (macOS
   14.5) and in Playwright's WebKit 26.5: `cd` and a space is sent as `63 64 a0` with `nowrap`, `63 64 20`
-  with `pre`. `pre` does not wrap either, which is what xterm.js's `nowrap` on its helper textarea is for
-  (the candidate window's place); `pre-wrap` and the default wrap in the 1px box. The committed text is
-  not rewritten instead: that would also change a no-break space the user meant to type.
+  with `pre`. `pre` does not wrap either ([what xterm.js sets there, and why](../../agents/reference-facts.md#the-ime-anchor-nobody-caches-it-and-xterm-shares-our-staleness-631-verified-2026-07-30-637-adjudicated-2026-07-30-649-measured-2026-07-31));
+  `pre-wrap` and the default wrap in the 1px box. The committed text is not rewritten instead: that
+  would also change a no-break space the user meant to type.
 - **A consumer claims a key through `TerminalOptions.beforeKey`, asked after the IME gate** (#901). A
   composition key never reaches the consumer, and a key that finalizes a composition has committed its
   text before the consumer is asked. This reverses xterm.js, which asks its custom key handler first;
