@@ -872,7 +872,7 @@ function makeHiddenTextarea(): HTMLTextAreaElement {
     color: "transparent",
     caretColor: "transparent",
     overflow: "hidden",
-    whiteSpace: "nowrap",
+    whiteSpace: "pre",
     pointerEvents: "none",
     zIndex: "1",
   } satisfies Partial<CSSStyleDeclaration>);

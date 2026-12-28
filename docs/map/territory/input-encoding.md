@@ -134,6 +134,13 @@ From the source and the dated calls below.
   textarea's *value* after the native event settles (never the event `data`), and reports a backspace
   while an IME is active as one DEL (`\x7f`, xterm's `C0.DEL`), ported from xterm's
   `CompositionHelper`.
+- **The hidden textarea is `white-space: pre`, because its value is what gets sent** (#1127). Under
+  `nowrap` WebKit stores a space inserted at the end of the text as U+00A0, and one U+00A0 typed between
+  two letters as a space; the shell then read `cd /` as one word. Measured in the system WebKit (macOS
+  14.5) and in Playwright's WebKit 26.5: `cd` and a space is sent as `63 64 a0` with `nowrap`, `63 64 20`
+  with `pre`. `pre` does not wrap either, which is what xterm.js's `nowrap` on its helper textarea is for
+  (the candidate window's place); `pre-wrap` and the default wrap in the 1px box. The committed text is
+  not rewritten instead: that would also change a no-break space the user meant to type.
 - **A consumer claims a key through `TerminalOptions.beforeKey`, asked after the IME gate** (#901). A
   composition key never reaches the consumer, and a key that finalizes a composition has committed its
   text before the consumer is asked. This reverses xterm.js, which asks its custom key handler first;
@@ -313,6 +320,8 @@ where a wrong byte is invisible until an application misbehaves.
 
 ## Known holes / open
 
+- **Where a real input method's candidate window appears with `white-space: pre` is unmeasured** (#1127):
+  the browser tests insert text without an input method.
 - **Zero governing records for the encoding**, in a territory where being wrong produces a
   misbehaving application rather than an error.
 - **Shift+Insert and Ctrl+Insert on macOS are unmeasured** (#1068). If a Mac browser reports a PC

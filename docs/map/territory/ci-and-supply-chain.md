@@ -35,7 +35,7 @@ Read from the source (workflow and script comments) unless a record is named.
   rustdoc, the doc and map gates, the pin and published-prose gates), `renderer` (the excluded
   renderer crate by manifest path), `renderer-proofs` (browser), `web` (typecheck, vitest, tsup),
   `web-e2e` (browser, on Linux and macOS since a paste chord is the platform's, #1117; WebKit on macOS
-  only, #1119), `pty` (macOS + Windows, ADR-0034 D6) and `wasm` (the decoder on wasm32 plus the node
+  only, #1119, #1127), `pty` (macOS + Windows, ADR-0034 D6) and `wasm` (the decoder on wasm32 plus the node
   smokes). Anything that downloads a browser or depends on runner fonts is kept apart from
   the deterministic cargo gate, because one flaky job beside a reliable one degrades both.
 - **`--workspace` reaches three crates** — `justerm-core`, `justerm-wasm-decode` and `justerm-pty`

@@ -122,23 +122,34 @@ All from the source and the measurements attributed below; no record states any 
   calibrated against each other (a cursor cell no other probe samples, rows reserved per feature), so
   editing it changes what unrelated assertions mean. At the start of #776 nothing outside `src/` had
   called `TerminalSurface.open`, `JustermRenderer.attach`, `observeViewportRect` or `onDensityChange`.
-- **One spec runs in WebKit, because only WebKit can fail it** (#1119). `concurrent-attach.spec.ts` opens
-  a page that requests each wasm module's first load several times at once (two `TerminalSurface.open`s,
-  then three `attach`es beside a `loadDecoder`), and a path that goes back to an `import()` of its own
-  fails there while Chromium passes. Watched on Playwright's WebKit 26.5: `loadOnce` holding nothing,
-  `build` importing by itself and `open` importing by itself each redden the `webkit` project only.
+- **Two specs run in WebKit, because only WebKit can fail them** (#1119, #1127). The `webkit` project's
+  `testMatch` names each, so a third is added there or runs in Chromium alone. It exists on macOS only:
+  Playwright's Linux WebKit can crash on a WebGL page where there is no GPU
+  ([playwright#43290](https://github.com/microsoft/playwright/issues/43290), reported on 1.62.0), and
+  xterm.js skips WebKit on Linux in its WebGL suite (`addons/addon-webgl/test/WebglRenderer.test.ts`).
+  Linux was not measured here.
+- **`concurrent-attach.spec.ts` holds the first load of each wasm module** (#1119). It opens a page that
+  requests each one several times at once (two `TerminalSurface.open`s, then three `attach`es beside a
+  `loadDecoder`), and a path that goes back to an `import()` of its own fails in WebKit while Chromium
+  passes. Watched on Playwright's WebKit 26.5: `loadOnce` holding nothing, `build` importing by itself
+  and `open` importing by itself each redden the `webkit` project only.
   - The page needs its own document: a module loads once per document, and every other page has loaded
     both before a test can act.
   - The demo's dev server is what keeps top-level await; a production build with the demo's plugins
     lowers it and passes without the fix ([widget lifecycle](widget-lifecycle.md)).
   - It carries no copy of the #735 warm-up: its one assertion waits 20 s on the node the page writes last,
     and no 5 s `expect` follows.
-  - The `webkit` project exists on macOS only. Playwright's Linux WebKit can crash on a WebGL page where
-    there is no GPU ([playwright#43290](https://github.com/microsoft/playwright/issues/43290), reported on
-    1.62.0), and xterm.js skips WebKit on Linux in its WebGL suite
-    (`addons/addon-webgl/test/WebglRenderer.test.ts`). Linux was not measured here.
   - It stops being a check when Playwright's WebKit carries the fix (Safari 27's engine), and nothing
     announces that: the spec stays green.
+- **`inserted-text.spec.ts` holds which code points leave the widget for text the browser inserted**
+  (#1127; why the textarea is `pre`: [input encoding](input-encoding.md)). Watched on Playwright's WebKit
+  26.5: with `white-space: nowrap` all three tests redden there, and Chromium passes all three.
+  - It inserts with `document.execCommand("insertText")`, one character at a time, between a dispatched
+    `compositionstart` and `compositionend`. Assigning `textarea.value`, as `demo.spec.ts`'s composition
+    tests do, skips the browser's editing and stays green on the defect.
+  - It drives `demo/index.html`, which boots in Playwright's WebKit, and waits up to 20 s on the control
+    bar in place of a #735 warm-up; no other wait precedes the assertion's own 5 s poll.
+  - It reaches neither a real input method nor its candidate window.
 - **Isolation differs by suite, deliberately.** The web suite takes a fresh context per test. The
   renderer's screen proofs launch a browser per page and burn one navigation first, because **the
   first document a headless Chromium process renders composites garbage** — solid white at
@@ -207,6 +218,8 @@ All from the source and the measurements attributed below; no record states any 
   suite (#776): placement, per-grid independence, one loss and one recovery
 - `justerm-web/e2e/concurrent-attach.spec.ts` · `justerm-web/demo/concurrent-attach.ts` — the first load
   of both wasm modules, requested at once (#1119)
+- `justerm-web/e2e/inserted-text.spec.ts` — text inserted by the browser's editing, as code points sent
+  (#1127)
 - `justerm-web/e2e/probe.ts` — `readAsyncProbe`, the park-and-harvest helper shared by both web
   suites
 - `justerm-web/demo/main.ts` — the `window.__*Probe` hooks, `__seedRows`, `__output`, `appendTick`,

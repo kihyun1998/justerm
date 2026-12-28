@@ -10,7 +10,7 @@ pnpm test         # vitest — the pure render core (no GL/wasm)
 pnpm typecheck    # tsc --noEmit, three tsconfig projects
 pnpm build        # tsup -> dist/
 pnpm demo         # NOT `vite demo` / `pnpm dlx vite demo`
-pnpm test:e2e     # playwright, drives the real wasm in headless Chromium, and one spec in WebKit on macOS
+pnpm test:e2e     # playwright, drives the real wasm in headless Chromium, and two specs in WebKit on macOS
 ```
 
 `pnpm test:e2e` needs its browsers once: `pnpm exec playwright install chromium`, and on macOS
