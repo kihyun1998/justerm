@@ -366,9 +366,11 @@ where a wrong byte is invisible until an application misbehaves.
   conversion, dictation, and iOS. A layout whose first insert is several conjoining jamo would have it
   sent at once, and its later changes ignored. So would an input method that replaces text that is not
   Hangul in place (`a`, then `â`): seen with scripted events, not with a real one.
-- **Whether an input method goes on with a syllable that a mouse press finished is unmeasured** (#1128). If
-  it replaces the sent `하` with `한`, no in-place composition is open to take the change and it is not
-  sent. The same holds after a blur. Seen with scripted events in Chromium and in Playwright's WebKit.
+- **An in-place edit to a syllable already sent is not sent** (#1128). After a mouse press or a blur has
+  finished `하`, no in-place composition is open to take a replacement by `한`. Seen with scripted events in
+  Chromium and in Playwright's WebKit. The macOS Korean 2-Set does not do this after a press: in a
+  WKWebView on macOS 14.5, `하`, a click, then `ㄴ` came as a new `insertText`, and `하` and `나` were each
+  sent once. After a blur it is unmeasured.
 - **Zero governing records for the encoding**, in a territory where being wrong produces a
   misbehaving application rather than an error.
 - **Shift+Insert and Ctrl+Insert on macOS are unmeasured** (#1068). If a Mac browser reports a PC
