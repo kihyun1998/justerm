@@ -149,6 +149,11 @@ All from the source and the measurements attributed below; no record states any 
     tests do, skips the browser's editing and stays green on the defect.
   - It drives `demo/index.html`, which boots in Playwright's WebKit, and waits up to 20 s on the control
     bar in place of a #735 warm-up; no other wait precedes the assertion's own 5 s poll.
+  - Its #1128 tests edit the textarea with no composition events, the keydown 229 after each edit. Only the
+    `insertText` is the browser's own: a script cannot make it fire `insertReplacementText`, so that event is
+    dispatched. The order is what WebKit's defect depends on, so these redden in Chromium too without the
+    fix. The look is compared as whole-canvas pixels and the textarea's place against the same syllables
+    sent through composition events.
   - It reaches neither a real input method nor its candidate window.
 - **Isolation differs by suite, deliberately.** The web suite takes a fresh context per test. The
   renderer's screen proofs launch a browser per page and burn one navigation first, because **the

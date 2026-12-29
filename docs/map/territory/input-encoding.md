@@ -134,6 +134,39 @@ From the source and the dated calls below.
   textarea's *value* after the native event settles (never the event `data`), and reports a backspace
   while an IME is active as one DEL (`\x7f`, xterm's `C0.DEL`), ported from xterm's
   `CompositionHelper`.
+- **Text an input method inserts without composition events is read from the textarea's `input` events**
+  (#1128). WebKit runs the macOS Korean input method that way: the syllable is an `insertText`, each
+  change to it an `insertReplacementText` or `deleteContentBackward`, and each edit arrives **before** its
+  keydown 229. The 229 diff therefore compared the edited value with itself, sent nothing, and the widget
+  emptied the textarea (measured with Apple's Korean 2-Set in the system WebKit, macOS 14.5; Safari 26.2
+  gives the same order, [xterm.js#6284](https://github.com/xtermjs/xterm.js/issues/6284)).
+  `CompositionController.input` treats such a syllable as an *in-place composition*.
+  - **It is sent once, when it is finished**: by the next inserted text, by a key that ends a composition
+    (`keydown`'s existing list), by a blur (before the focus report), or by other user input the widget
+    sends. The maintainer's call (2026-12-29), against a delete and a resend per change: an application
+    would act on those deletes (vim's normal mode), and WebKit would differ from Chromium. The cost they
+    accepted: the last syllable stays unsent until one of those happens. A syllable the input method
+    deletes is not sent.
+  - **Other user input finishes it first** (`Terminal.userInputSink`): a paste from a menu has no key
+    before it, and `Terminal.input` has none, so either would reach the shell ahead of a syllable typed
+    before it. A derivation. An event-driven composition is not finished there, since the input method
+    still owns it.
+  - **Only a single Hangul character opens one.** Text that is not Hangul, and Hangul of more than one
+    character, is sent at once: an unfinished syllable is one character, and longer text (dictation) would
+    wait for a key that may not come. Text with no key and no composition, such as from the emoji panel,
+    was lost before.
+  - **A claimed key's character is not text.** A key the consumer claims through `beforeKey` keeps its
+    browser default, so its character arrives as an `insertText` like any other. `keyLeftToBrowser` names it.
+    The claim is forgotten in the next task: a claimed Ctrl chord inserts nothing, and WebKit's next
+    syllable comes before its keydown, so a claim held until that keydown would swallow a syllable that
+    starts with the same character. The claimed character comes within the key's own task in Chromium and
+    in Playwright's WebKit 26.5; the system WKWebView is unmeasured.
+  - **The 229 diff stays, for edits that come after their key** (Chromium). Each edit `input` handles
+    moves the diff's baseline (`valueRead`), so an edit is sent by one of the two and never by both. The
+    textarea is not emptied while a diff waits (`clearable`): the diff would read that as a delete.
+  - No WebKit check: the path needs a Hangul `insertText` outside a composition, which does not happen
+    where composition events fire. [xterm.js#6285](https://github.com/xtermjs/xterm.js/pull/6285), open on
+    2026-12-29, takes the same direction, and says a WKWebView's user agent has no `Safari` token to check.
 - **The hidden textarea is `white-space: pre`, because its value is what gets sent** (#1127). Under
   `nowrap` WebKit stores a space inserted at the end of the text as U+00A0, and one U+00A0 typed between
   two letters as a space; the shell then read `cd /` as one word. Measured in the system WebKit (macOS
@@ -255,7 +288,7 @@ From the source and the dated calls below.
 - `justerm-web/src/pointer.ts` — `PointerRouter` (`down`, `move`, `hover`, `up`), `pressGoesToApp`,
   `LocalPointer`, `PointerRouterDeps`
 - `justerm-web/src/composition.ts` — `CompositionController` (`keydown`, `compositionStart`,
-  `compositionEnd`), the IME commit as a `text` intent and the IME delete as one DEL
+  `compositionEnd`, `input`, `finishInPlace`, `keyLeftToBrowser`), the IME commit as a `text` intent and the IME delete as one DEL
 - `justerm-web/src/terminal.ts` — `makeHiddenTextarea`, `INPUT_ATTRIBUTE`, `Terminal.attach` (binds the
   listeners, the IME gate before `beforeKey`, the selection tick timer)
 
@@ -322,6 +355,13 @@ where a wrong byte is invisible until an application misbehaves.
 
 - **Where a real input method's candidate window appears with `white-space: pre` is unmeasured** (#1127):
   the browser tests insert text without an input method.
+- **In-place composition is measured for the macOS Korean 2-Set only** (#1128). Not measured: other Hangul
+  layouts, Hanja conversion, dictation, and iOS. A layout whose first insert is several conjoining jamo
+  would have it sent at once, and its later changes ignored. So would an input method that replaces text
+  that is not Hangul in place (`a`, then `â`): seen with scripted events, not with a real one.
+- **A mouse press does not finish an in-place composition** (#1128). Its syllable is sent at the next key,
+  so a selection made in between is cleared by that key, and a click an application tracks is sent first.
+  Seen with scripted events in Chromium and in Playwright's WebKit.
 - **Zero governing records for the encoding**, in a territory where being wrong produces a
   misbehaving application rather than an error.
 - **Shift+Insert and Ctrl+Insert on macOS are unmeasured** (#1068). If a Mac browser reports a PC

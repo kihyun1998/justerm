@@ -42,14 +42,15 @@ export interface Renderer {
    * duration — two of the three references do this, and for the same reason: the caret is the
    * anchor a composing user is reading against.
    *
-   * Driven from the composition events on the hidden textarea, not from a frame: composition is a
+   * Driven from the hidden textarea's composition and `input` events, not from a frame: composition is a
    * browser-side fact the engine never sees. Optional: a renderer with no cursor may omit it.
    */
   setComposing?(composing: boolean): void;
   /**
    * Draw the in-progress composition at `(col, row)`, or clear it with an empty run (#249,
    * [ADR-0028](https://github.com/kihyun1998/justerm/blob/master/docs/adr/0028-composition-surfaces-have-one-writer-each.md)). `codepoints` is the preedit **as the OS reports it** — `compositionupdate.data`,
-   * never the textarea's value, which lags it by one event (measured).
+   * not the textarea's value, which lags it by one event (measured). Where the input method fires no
+   * composition events, as WebKit's macOS Korean one does not, it is the text being edited in the textarea.
    *
    * Returns the column the caret and the IME anchor belong at: one past the run's last cell. The
    * widget cannot compute that itself — it has no `wcwidth`, and the run shifts left at the right

@@ -11,7 +11,9 @@ Two consequences, the second the one that gets missed:
 
 1. Every behaviour that reacts to a composition is driven by browser events alone —
    `compositionstart` / `compositionupdate` / `compositionend` on the hidden textarea. There is no frame
-   field, engine state or `DecodedFrame` field to consult.
+   field, engine state or `DecodedFrame` field to consult. WebKit's macOS Korean input method fires none of
+   the three, only `input` events (#1128): `CompositionController.composing` is true for it too, so a
+   behaviour that keys on `composing` covers it and one that listens for `compositionstart` does not.
 2. The frame stream keeps arriving during a composition and describes a cursor that knows nothing of
    it, so a frame-driven surface is reacting to a superseded description of where the user types.
 
@@ -76,8 +78,9 @@ never saw.
   path; any caller overriding the cache (`element` mousedown → `Terminal.focus()`, public, so also a
   consumer restoring focus after a dialog) delivered the superseded cell. Both entrances are closed at
   their shared seam, `textareaMove`, where `composing` suppresses every path. `force` now means only
-  "override the coordinate cache"; its old exemption for #631's re-sync was never needed (`onStart`
-  re-anchors before telling the controller). A suppressed move answers `undefined`, a decided no-op that
+  "override the coordinate cache"; its old exemption for #631's re-sync was never needed: the
+  start of a composition is the one caller that states `composing` as `false` itself
+  (`Terminal.openComposition`), since the composition it places is the one it opens. A suppressed move answers `undefined`, a decided no-op that
   leaves the cache alone, so the anchor catches up on the first frame after the composition. A guard on
   one writer is not a rule about the state.
 - **Acting on the widget's own unsent state (#911).** At `compositionstart` in continuous CJK the

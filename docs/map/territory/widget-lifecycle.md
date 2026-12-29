@@ -229,14 +229,21 @@ push to the renderer rather than produce an intent):
   no `wcwidth` — chosen by `preeditLatch` (`composition.ts`) on `active`, the mirror of the freeze
   above. The only gate on the DOM wiring is the #911 e2e ("a continuous burst starts each syllable
   where the last one ended").
+- **An in-place composition uses the same writers** (#1128; what one is:
+  [input encoding](input-encoding.md)). `Terminal.openComposition` and `closeComposition` serve both
+  kinds. Its run is drawn from the textarea's value, which is current when an `input` event fires. When one
+  syllable ends and the next starts in one event, the commit has just been sent and no echo can have
+  arrived, so the origin is the previous run's end, as with #911. The clear comes before the commit is
+  sent, because the sink calls `finishInPlace` first. `dispose` drops an open one, as it does a
+  composition: the listeners go before the textarea does, so the blur of its removal sends nothing.
 - **`preeditIntent`** answers *nothing* or *these codepoints at this origin*: it skips unchanged data,
   pushes nothing without an origin (no frame has reported a cursor yet, so `rows` is still `0`), and
   splits by **code point** so an astral scalar is one cell. `preeditIntent` and `preeditLatch` are pure
   because the unit suite runs in `environment: "node"`, the blind spot #649 measured.
 - **The drawn run is cleared at `compositionend`**, before the commit reaches the grid; waiting for a
-  frame would leave the last syllable drawn twice (timing measured, #249). The run is pushed from
-  `compositionupdate.data`, never the textarea value, so for Korean the drawn run and the eventual
-  commit can disagree — the IME's behaviour, not a defect (#249).
+  frame would leave the last syllable drawn twice (timing measured, #249). The run of a
+  composition with events is pushed from `compositionupdate.data`, not the textarea value, so for Korean
+  the drawn run and the eventual commit can disagree — the IME's behaviour, not a defect (#249).
 - **Against a renderer older than #249**, `setPreedit` returns `col` when the backend lacks the
   binding, so #911's handoff degrades silently to the frame stream's answer — benign, and the two
   packages release on separate tracks (#918, closed `not_planned`).

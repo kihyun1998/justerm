@@ -4,6 +4,17 @@ import type { InputSink, TextareaLike } from "./input";
  * textarea, which we report as one delete (xterm's `C0.DEL`). */
 const DEL = "\x7f";
 
+/** The parts of a DOM `InputEvent` {@link CompositionController.input} reads. */
+export interface InputEventLike {
+  inputType: string;
+  data: string | null;
+  isComposing: boolean;
+}
+
+/** What {@link CompositionController.input} did: opened an in-place composition, changed the text of
+ * the open one, closed it, or none of these. `"start"` also closes one that was open. */
+export type InPlaceStep = "none" | "start" | "update" | "end";
+
 /**
  * IME composition → committed text, ported from xterm's `CompositionHelper`.
  *
@@ -19,6 +30,9 @@ const DEL = "\x7f";
  * fire BEFORE the textarea mutates on most browsers; the `defer` seam is injected
  * so tests flush it deterministically. Committed text goes out as a `text` intent
  * (raw, unbracketed) on the shared {@link InputSink}.
+ *
+ * An input method can also edit the textarea with no composition events, as WebKit's macOS Korean one
+ * does. {@link CompositionController.input} takes the textarea's `input` events and handles those.
  */
 export class CompositionController {
   private isComposing = false;
@@ -28,6 +42,9 @@ export class CompositionController {
   private suffix = "";
   private dataAlreadySent = "";
   private pendingTextareaChange = false;
+  private valueRead = "";
+  private inPlace = false;
+  private leftToBrowser: string | undefined;
 
   constructor(
     private readonly textarea: TextareaLike,
@@ -37,8 +54,8 @@ export class CompositionController {
     },
   ) {}
 
-  /** Whether a composition is in progress or its committed text is still pending —
-   * the glue reads it to know when it's safe to clear the textarea.
+  /** Whether a composition is in progress or its committed text is still pending.
+   * {@link CompositionController.clearable} is what says the textarea may be emptied.
    *
    * Not the same question as {@link CompositionController.composing}, and the difference is
    * load-bearing: this stays true across the deferred commit read, which is the window a
@@ -48,7 +65,8 @@ export class CompositionController {
   }
 
   /** Whether the OS currently owns a candidate window over the textarea — true from
-   * `compositionstart` until `compositionend`, and no longer.
+   * `compositionstart` until `compositionend`, and no longer — or an in-place composition is open
+   * ({@link CompositionController.composingInPlace}).
    *
    * This is the predicate the IME anchor is frozen on (#637/#649): the OS re-reads the anchor
    * while a composition is open, so moving it walks the candidate window away from the text
@@ -59,9 +77,78 @@ export class CompositionController {
     return this.isComposing;
   }
 
+  /** Whether nothing still has to be read from the textarea, so its value may be emptied: no
+   * composition is {@link CompositionController.active} and no keydown 229 awaits its deferred read. */
+  get clearable(): boolean {
+    return !this.active && !this.pendingTextareaChange;
+  }
+
+  /** Whether the open composition is one an input method makes by editing the textarea in place,
+   * without composition events — see {@link CompositionController.input}. */
+  get composingInPlace(): boolean {
+    return this.inPlace;
+  }
+
+  /** The text of the open in-place composition, `""` when none is open. */
+  get inPlaceText(): string {
+    return this.inPlace ? this.textarea.value.substring(this.start, this.end) : "";
+  }
+
+  /**
+   * Route the textarea's `input` event. WebKit fires no composition events for the macOS Korean input
+   * method ([WebKit 274700](https://bugs.webkit.org/show_bug.cgi?id=274700)): the syllable is inserted
+   * and then replaced in place. That is an in-place composition: its text is sent once, when more text
+   * is inserted, when {@link CompositionController.keydown} gets a key that ends a composition, or at
+   * {@link CompositionController.finishInPlace}.
+   */
+  input(ev: InputEventLike): InPlaceStep {
+    const inComposition = this.active && !this.inPlace;
+    if (ev.isComposing || inComposition) return "none";
+    const caret = this.textarea.selectionEnd ?? this.textarea.value.length;
+    if (ev.inputType === "insertText" && ev.data) {
+      this.valueRead = this.textarea.value;
+      const ofKey = ev.data === this.leftToBrowser;
+      this.leftToBrowser = undefined;
+      if (ofKey) return "none";
+      const wasOpen = this.inPlace;
+      this.finishInPlace();
+      if (!/^\p{Script=Hangul}$/u.test(ev.data)) {
+        this.emit(ev.data);
+        return wasOpen ? "end" : "none";
+      }
+      this.isComposing = this.inPlace = true;
+      this.start = Math.max(caret - ev.data.length, 0);
+      this.end = caret;
+      return "start";
+    }
+    if (!this.inPlace) return "none";
+    if (ev.inputType !== "insertReplacementText" && ev.inputType !== "deleteContentBackward") return "none";
+    this.valueRead = this.textarea.value;
+    this.end = Math.max(this.start, caret);
+    if (this.end > this.start) return "update";
+    this.finishInPlace();
+    return "end";
+  }
+
+  /** Tell the controller that the key it was last given, whose `KeyboardEvent.key` is `key`, keeps its
+   * browser default, so the character it puts in the textarea is not text to send. Holds until text
+   * is inserted, the next {@link CompositionController.keydown}, or the deferred read after the key. */
+  keyLeftToBrowser(key: string): void {
+    this.leftToBrowser = key;
+    this.defer(() => {
+      this.leftToBrowser = undefined;
+    });
+  }
+
+  /** Send the open in-place composition's text and close it. Does nothing when none is open. */
+  finishInPlace(): void {
+    if (this.inPlace) this.finalize(false);
+  }
+
   /** A composition began — anchor the start at the caret (selection, not length,
    * so screen-reader mode's textarea prefill doesn't skew it). */
   compositionStart(): void {
+    this.finishInPlace();
     this.isComposing = true;
     const value = this.textarea.value;
     const s = this.textarea.selectionStart ?? value.length;
@@ -92,6 +179,7 @@ export class CompositionController {
    * finalizes it FIRST — synchronously — so the committed text is sent before the
    * command runs, then the key itself is still handled (`true`). */
   keydown(keyCode: number): boolean {
+    this.leftToBrowser = undefined;
     if (this.isComposing || this.isSendingComposition) {
       // 229 = composition character, 20 = CapsLock, 16/17/18 = Shift/Ctrl/Alt.
       if (keyCode === 20 || keyCode === 229) return false;
@@ -113,10 +201,11 @@ export class CompositionController {
   private handleAnyTextareaChanges(): void {
     if (this.pendingTextareaChange) return;
     this.pendingTextareaChange = true;
-    const oldValue = this.textarea.value;
+    this.valueRead = this.textarea.value;
     this.defer(() => {
       this.pendingTextareaChange = false;
       if (this.isComposing) return; // a composition started since — let it own the input
+      const oldValue = this.valueRead;
       const newValue = this.textarea.value;
       const diff = newValue.replace(oldValue, "");
       this.dataAlreadySent = diff;
@@ -132,6 +221,7 @@ export class CompositionController {
    * the native compositionend settles the textarea. */
   private finalize(waitForPropagation: boolean): void {
     this.isComposing = false;
+    this.inPlace = false;
     if (waitForPropagation) {
       this.finalizeDeferred();
       return;

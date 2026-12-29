@@ -232,15 +232,16 @@ export class Terminal {
   /** The composition text currently drawn. Held to drop the settling `compositionupdate`
    * a real IME emits once per syllable with unchanged data — see {@link Terminal.showPreedit}. */
   private preeditText = "";
-  /** Where the open composition started. Latched at `compositionstart` and held for the
+  /** Where the open composition started. Latched as it opens and held for the
    * composition's life, rather than re-read from {@link Terminal.cursorAnchor}, which the frame
    * stream keeps reassigning. */
   private preeditOrigin: TextareaAnchor | undefined;
   /** Where the open composition's run currently ends — the renderer's caret column. Set by every
-   * non-empty update and consumed by the next `compositionstart`'s latch, so a composition that draws
+   * non-empty update and consumed by the next composition's latch, so a composition that draws
    * nothing leaves it undefined. At the right margin it names a column inside the run, and after a
    * commit that wraps, the row above: [ADR-0028](https://github.com/kihyun1998/justerm/blob/master/docs/adr/0028-composition-surfaces-have-one-writer-each.md). */
   private preeditEnd: TextareaAnchor | undefined;
+  private inPlaceShown = false;
   /** The consumer's suggestion text and how it draws ([justerm#972](https://github.com/kihyun1998/justerm/issues/972)). `""` = none. */
   private suggestionText = "";
   private suggestionColor = 0;
@@ -422,6 +423,7 @@ export class Terminal {
   private userInputSink(inner: InputSink, o: TerminalOptions): InputSink {
     return {
       send: (intent) => {
+        if (isUserInput(intent)) this.finishInPlace();
         this.onUserInput(intent, o);
         inner.send(intent);
       },
@@ -484,6 +486,15 @@ export class Terminal {
     const composition = new CompositionController(ta, sink);
     this.composition = composition;
 
+    const onInput = (e: Event): void => this.onTextareaInput(composition, e as InputEvent);
+    const onBlur = (): void => this.finishInPlace();
+    ta.addEventListener("input", onInput);
+    ta.addEventListener("blur", onBlur);
+    this.detach.push(() => {
+      ta.removeEventListener("input", onInput);
+      ta.removeEventListener("blur", onBlur);
+    });
+
     // Keys flow through the textarea; the IME gate vetoes composition keys. A key
     // that finalizes a composition (Enter) still reports — the commit went first.
     this.detach.push(
@@ -498,7 +509,9 @@ export class Terminal {
           // below cannot see it — and the user is typing (#913). The gate also swallows
           // bare Shift/Ctrl/Alt/CapsLock mid-composition, hence the key travels with it.
           if (!proceed) this.onUserInput({ kind: "imeKey", key: e.key }, o);
-          return proceed && (o.beforeKey?.(e) ?? true);
+          const send = proceed && (o.beforeKey?.(e) ?? true);
+          if (proceed && !send) composition.keyLeftToBrowser(e.key);
+          return send;
         },
       }),
     );
@@ -506,17 +519,9 @@ export class Terminal {
     // controller, then clear the textarea once its deferred read has run.
     // The caret also stops blinking for the duration (#592).
     const onStart = (): void => {
-      // Latch the origin. `active`, not `composing`: read before `compositionStart()`, it means a
-      // commit is still queued behind its deferred read (#911, ADR-0028).
-      this.preeditOrigin = preeditLatch(this.cursorAnchor, this.preeditEnd, composition.active);
-      this.preeditEnd = undefined;
-      // Re-anchor at that origin (#917), BEFORE the controller is told a composition began (#631):
-      // the guard in `textareaMove` keys on `composing`, which reads false here only because this
-      // runs before `compositionStart()`. Swapping the two silently disables the re-sync.
-      this.syncTextareaAnchor(this.preeditOrigin);
+      const commitPending = composition.active;
       composition.compositionStart();
-      this.renderer.setComposing?.(true);
-      if (this.paintSuggestion(false)) this.renderer.render();
+      this.openComposition(commitPending);
     };
     const onUpdate = (e: CompositionEvent): void => {
       composition.compositionUpdate(e.data);
@@ -524,12 +529,7 @@ export class Terminal {
     };
     const onEnd = (): void => {
       composition.compositionEnd();
-      this.renderer.setComposing?.(false);
-      if (this.paintSuggestion(false)) this.renderer.render();
-      // Clear the drawn run BEFORE the commit reaches the grid (docs/map/territory/input-encoding.md).
-      this.showPreedit("");
-      this.preeditOrigin = undefined;
-      this.clearTextareaWhenIdle();
+      this.closeComposition();
     };
     ta.addEventListener("compositionstart", onStart);
     ta.addEventListener("compositionupdate", onUpdate);
@@ -597,12 +597,47 @@ export class Terminal {
     this.detach.push(() => element.removeEventListener("wheel", onWheel));
   }
 
+  private onTextareaInput(composition: CompositionController, e: InputEvent): void {
+    const commitPending = composition.composingInPlace;
+    const step = composition.input(e);
+    if (step === "start") {
+      this.inPlaceShown = true;
+      this.openComposition(commitPending);
+    }
+    if (step === "start" || step === "update") this.showPreedit(composition.inPlaceText);
+    if (step === "end") this.finishInPlace();
+    this.clearTextareaWhenIdle();
+  }
+
+  private finishInPlace(): void {
+    this.composition?.finishInPlace();
+    if (!this.inPlaceShown) return;
+    this.inPlaceShown = false;
+    this.closeComposition();
+  }
+
+  private openComposition(commitPending: boolean): void {
+    this.preeditOrigin = preeditLatch(this.cursorAnchor, this.preeditEnd, commitPending);
+    this.preeditEnd = undefined;
+    this.syncTextareaAnchor(this.preeditOrigin, false);
+    this.renderer.setComposing?.(true);
+    if (this.paintSuggestion(false)) this.renderer.render();
+  }
+
+  private closeComposition(): void {
+    this.renderer.setComposing?.(false);
+    if (this.paintSuggestion(false)) this.renderer.render();
+    this.showPreedit("");
+    this.preeditOrigin = undefined;
+    this.clearTextareaWhenIdle();
+  }
+
   /** Clear the textarea once the controller's deferred read has run (same macro-task
    * queue → FIFO), but only if no composition is still in flight — so it doesn't
    * grow unbounded as IME text accumulates, without truncating a live composition. */
   private clearTextareaWhenIdle(): void {
     setTimeout(() => {
-      if (this.textarea && this.composition && !this.composition.active) this.textarea.value = "";
+      if (this.textarea && this.composition?.clearable) this.textarea.value = "";
     }, 0);
   }
 
@@ -624,16 +659,19 @@ export class Terminal {
    * at all when that row is off the bottom — re-reading the geometry. Runs at the moments something
    * reads the anchor: composition start (at the latched origin) and focus (at the retained cursor
    * cell), because the coordinate cache cannot see a cell-size change. `composing` outranks `force`:
-   * a composition freezes the anchor for this caller too
+   * a composition freezes the anchor for this caller too, except the one that opens it
    * ([`docs/map/invariant/composition-is-browser-owned-state.md`](https://github.com/kihyun1998/justerm/blob/master/docs/map/invariant/composition-is-browser-owned-state.md)).
    * Why these moments:
    * [`docs/map/invariant/cell-size-is-derived-state.md`](https://github.com/kihyun1998/justerm/blob/master/docs/map/invariant/cell-size-is-derived-state.md);
    * the measured cost of a stale anchor at focus:
    * [`docs/agents/reference-facts.md`](https://github.com/kihyun1998/justerm/blob/master/docs/agents/reference-facts.md#the-ime-anchor-nobody-caches-it-and-xterm-shares-our-staleness-631-verified-2026-07-30-637-adjudicated-2026-07-30-649-measured-2026-07-31).
    */
-  private syncTextareaAnchor(cell: TextareaAnchor | undefined): void {
+  private syncTextareaAnchor(
+    cell: TextareaAnchor | undefined,
+    composing = this.composition?.composing ?? false,
+  ): void {
     const shown = viewportCell(cell, this.frameOffset, this.rows);
-    this.applyTextareaAnchor(textareaMove(shown, this.textareaCell, true, this.composition?.composing ?? false));
+    this.applyTextareaAnchor(textareaMove(shown, this.textareaCell, true, composing));
   }
 
   /** Write a decided move to the DOM. Both callers funnel here so the cache and the two style
@@ -645,15 +683,14 @@ export class Terminal {
   }
 
   /** Draw the in-progress composition and re-aim the IME anchor at its end. `text` is
-   * `compositionupdate.data` — the OS's own preedit, not the textarea's value (ADR-0028 D3).
+   * `compositionupdate.data`, the OS's own preedit, or an in-place composition's
+   * {@link CompositionController.inPlaceText} (ADR-0028 D3).
    * Unchanged data is dropped. The re-aim is the voluntary writer, so it bypasses the freeze the
    * involuntary ones go through: [ADR-0028](https://github.com/kihyun1998/justerm/blob/master/docs/adr/0028-composition-surfaces-have-one-writer-each.md) D4. */
   private showPreedit(text: string): void {
     const intent = preeditIntent(text, this.preeditText, this.preeditOrigin);
     this.preeditText = text;
     if (!intent) return;
-    // The ORIGIN is latched at `compositionstart`, never re-read here
-    // (docs/map/invariant/composition-is-browser-owned-state.md).
     this.paintPreedit(intent.codepoints, intent.origin);
   }
 

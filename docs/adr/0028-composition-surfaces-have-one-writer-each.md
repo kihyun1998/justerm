@@ -217,6 +217,12 @@ The apparent conflict dissolves once `data` is read as what it is: **the OS's ow
 it says is what the IME is showing the user, so drawing it is correct *by definition*, and its
 disagreement with the eventual commit is the IME's behaviour rather than our defect.
 
+**D3 is about compositions the browser reports with composition events** (2026-12-29, #1128). WebKit's macOS
+Korean input method edits the textarea in place and fires none, so there is no `data` to draw, and its
+`input` event comes after the edit, so `value` is current rather than one event stale. There the run is
+drawn from `value`, and it is the text that will be sent. The other clauses hold unchanged, with the
+syllable's first `insertText` in the place of `compositionstart`.
+
 **D4 — Each surface a composition touches has exactly one writer, and a writer that knows where the
 composition is does not pass through the guard that exists for writers that do not.**
 The IME anchor's guard (`textareaMove`, `composing` outranking `force` since #649) exists because the
