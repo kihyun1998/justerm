@@ -234,7 +234,8 @@ push to the renderer rather than produce an intent):
   kinds. Its run is drawn from the textarea's value, which is current when an `input` event fires. When one
   syllable ends and the next starts in one event, the commit has just been sent and no echo can have
   arrived, so the origin is the previous run's end, as with #911. The clear comes before the commit is
-  sent, because the sink calls `finishInPlace` first. `dispose` drops an open one, as it does a
+  sent, because the sink calls `finishInPlace` first. A mouse press finishes it before `focus()`, whose
+  anchor re-sync is frozen while a composition is open. `dispose` drops an open one, as it does a
   composition: the listeners go before the textarea does, so the blur of its removal sends nothing.
 - **`preeditIntent`** answers *nothing* or *these codepoints at this origin*: it skips unchanged data,
   pushes nothing without an origin (no frame has reported a cursor yet, so `rows` is still `0`), and

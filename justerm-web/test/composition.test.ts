@@ -275,7 +275,7 @@ describe("text an input method edits in place, with no composition events (#1128
     const edit = (inputType: string, data: string | null, value: string) => {
       ta.value = value;
       ta.selectionStart = ta.selectionEnd = value.length;
-      return c.input({ inputType, data, isComposing: false });
+      c.input({ inputType, data, isComposing: false });
     };
     return {
       ta,
@@ -323,19 +323,20 @@ describe("text an input method edits in place, with no composition events (#1128
     t.replace("한", "한");
     t.key(229);
 
-    expect(t.insert(".", "한.")).toBe("end");
+    t.insert(".", "한.");
     expect(t.sent()).toEqual(["한", "."]);
     expect(t.c.composing).toBe(false);
     t.key(229);
     expect(t.sent()).toEqual(["한", "."]);
 
-    expect(t.insert("😀", "한.😀")).toBe("none");
+    t.insert("😀", "한.😀");
+    expect(t.c.composing).toBe(false);
     expect(t.sent()).toEqual(["한", ".", "😀"]);
   });
 
   it("sends inserted Hangul of more than one syllable at once: only a single one can be unfinished", () => {
     const t = inPlace();
-    expect(t.insert("안녕하세요", "안녕하세요")).toBe("none");
+    t.insert("안녕하세요", "안녕하세요");
     expect(t.sent()).toEqual(["안녕하세요"]);
     expect(t.c.composing).toBe(false);
   });
@@ -344,9 +345,9 @@ describe("text an input method edits in place, with no composition events (#1128
     const deleted = inPlace();
     deleted.insert("ㅇ", "ㅇ");
     deleted.key(229);
-    expect(deleted.edit("deleteContentBackward", null, "")).toBe("end");
-    deleted.key(229);
+    deleted.edit("deleteContentBackward", null, "");
     expect(deleted.c.composing).toBe(false);
+    deleted.key(229);
     expect(deleted.key(13)).toBe(true);
     expect(deleted.sent()).toEqual([]);
 
@@ -368,10 +369,10 @@ describe("text an input method edits in place, with no composition events (#1128
 
     expect(t.key(81)).toBe(true);
     t.c.keyLeftToBrowser("q");
-    expect(t.insert("q", "한q")).toBe("none");
+    t.insert("q", "한q");
     expect(t.sent()).toEqual(["한"]);
 
-    expect(t.insert("q", "한qq")).toBe("none");
+    t.insert("q", "한qq");
     expect(t.sent()).toEqual(["한", "q"]);
   });
 
@@ -397,7 +398,8 @@ describe("text an input method edits in place, with no composition events (#1128
     t.key(71);
     t.c.keyLeftToBrowser("ㅎ");
     t.flush();
-    expect(t.insert("ㅎ", "ㅎ")).toBe("start");
+    t.insert("ㅎ", "ㅎ");
+    expect(t.c.composingInPlace).toBe(true);
     t.key(229);
     t.c.finishInPlace();
     expect(t.sent()).toEqual(["ㅎ"]);
@@ -407,10 +409,11 @@ describe("text an input method edits in place, with no composition events (#1128
     const t = inPlace();
     t.ta.value = "ab한c";
     t.ta.selectionStart = t.ta.selectionEnd = 3;
-    expect(t.c.input({ inputType: "insertText", data: "한", isComposing: false })).toBe("start");
+    t.c.input({ inputType: "insertText", data: "한", isComposing: false });
+    expect(t.c.inPlaceText).toBe("한");
     t.ta.value = "ac";
     t.ta.selectionStart = t.ta.selectionEnd = 1;
-    expect(t.c.input({ inputType: "deleteContentBackward", data: null, isComposing: false })).toBe("end");
+    t.c.input({ inputType: "deleteContentBackward", data: null, isComposing: false });
     expect(t.c.composing).toBe(false);
     expect(t.sent()).toEqual([]);
   });
@@ -448,7 +451,7 @@ describe("text an input method edits in place, with no composition events (#1128
     const t = inPlace();
     t.ta.value = "ab";
     t.c.keydown(229);
-    expect(t.edit("deleteContentBackward", null, "a")).toBe("none");
+    t.edit("deleteContentBackward", null, "a");
     t.flush();
     expect(t.sent()).toEqual(["\x7f"]);
   });
@@ -459,15 +462,15 @@ describe("text an input method edits in place, with no composition events (#1128
     t.c.compositionStart();
     t.ta.value = "한";
     t.ta.selectionStart = t.ta.selectionEnd = 1;
-    expect(t.c.input({ inputType: "insertCompositionText", data: "한", isComposing: true })).toBe("none");
-    expect(t.c.input({ inputType: "insertText", data: "한", isComposing: true })).toBe("none");
-    expect(t.insert("한", "한")).toBe("none");
+    t.c.input({ inputType: "insertCompositionText", data: "한", isComposing: true });
+    t.c.input({ inputType: "insertText", data: "한", isComposing: true });
+    t.insert("한", "한");
     expect(t.c.composingInPlace).toBe(false);
     t.flush();
     expect(t.sent()).toEqual([]);
 
     t.c.compositionEnd();
-    expect(t.insert("。", "한。")).toBe("none");
+    t.insert("。", "한。");
     t.flush();
     expect(t.sent()).toEqual(["한。"]);
   });
@@ -505,7 +508,7 @@ describe("text an input method edits in place, with no composition events (#1128
     t.insert("하", "하");
     t.key(229);
     expect(t.key(16)).toBe(false);
-    expect(t.replace("했", "했")).toBe("update");
+    t.replace("했", "했");
     expect(t.c.inPlaceText).toBe("했");
     t.key(229);
     expect(t.sent()).toEqual([]);
@@ -524,7 +527,7 @@ describe("text an input method edits in place, with no composition events (#1128
     t.c.compositionUpdate("한");
     t.flush();
     t.key(13);
-    expect(t.c.input({ inputType: "insertText", data: "한", isComposing: true })).toBe("none");
+    t.c.input({ inputType: "insertText", data: "한", isComposing: true });
     expect(t.c.composing).toBe(false);
     expect(t.sent()).toEqual(["한"]);
   });
@@ -533,7 +536,8 @@ describe("text an input method edits in place, with no composition events (#1128
     const t = inPlace();
     t.insert("한", "한");
     t.key(229);
-    expect(t.edit("insertFromDrop", "x", "한x")).toBe("none");
+    t.edit("insertFromDrop", "x", "한x");
+    expect(t.c.inPlaceText).toBe("한");
     t.key(13);
     expect(t.sent()).toEqual(["한"]);
   });

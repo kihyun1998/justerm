@@ -239,7 +239,7 @@ export type { GeometryViolation, TextareaLike } from "./input";
 // migration is why). Emits raw `text` intents on the InputSink. Pure logic; the DOM
 // textarea + its listeners are the consumer's glue.
 export { CompositionController } from "./composition";
-export type { InPlaceStep, InputEventLike } from "./composition";
+export type { InputEventLike } from "./composition";
 export type {
   CaptureOptions,
   CellGeometry,

@@ -11,10 +11,6 @@ export interface InputEventLike {
   isComposing: boolean;
 }
 
-/** What {@link CompositionController.input} did: opened an in-place composition, changed the text of
- * the open one, closed it, or none of these. `"start"` also closes one that was open. */
-export type InPlaceStep = "none" | "start" | "update" | "end";
-
 /**
  * IME composition → committed text, ported from xterm's `CompositionHelper`.
  *
@@ -42,7 +38,7 @@ export class CompositionController {
   private suffix = "";
   private dataAlreadySent = "";
   private pendingTextareaChange = false;
-  private valueRead = "";
+  private diffBaseline = "";
   private inPlace = false;
   private leftToBrowser: string | undefined;
 
@@ -99,35 +95,33 @@ export class CompositionController {
    * method ([WebKit 274700](https://bugs.webkit.org/show_bug.cgi?id=274700)): the syllable is inserted
    * and then replaced in place. That is an in-place composition: its text is sent once, when more text
    * is inserted, when {@link CompositionController.keydown} gets a key that ends a composition, or at
-   * {@link CompositionController.finishInPlace}.
+   * {@link CompositionController.finishInPlace}. Read {@link CompositionController.composingInPlace} and
+   * {@link CompositionController.inPlaceText} afterwards for what is open now.
    */
-  input(ev: InputEventLike): InPlaceStep {
+  input(ev: InputEventLike): void {
     const inComposition = this.active && !this.inPlace;
-    if (ev.isComposing || inComposition) return "none";
+    if (ev.isComposing || inComposition) return;
     const caret = this.textarea.selectionEnd ?? this.textarea.value.length;
     if (ev.inputType === "insertText" && ev.data) {
-      this.valueRead = this.textarea.value;
+      this.diffBaseline = this.textarea.value;
       const ofKey = ev.data === this.leftToBrowser;
       this.leftToBrowser = undefined;
-      if (ofKey) return "none";
-      const wasOpen = this.inPlace;
+      if (ofKey) return;
       this.finishInPlace();
       if (!/^\p{Script=Hangul}$/u.test(ev.data)) {
         this.emit(ev.data);
-        return wasOpen ? "end" : "none";
+        return;
       }
       this.isComposing = this.inPlace = true;
       this.start = Math.max(caret - ev.data.length, 0);
       this.end = caret;
-      return "start";
+      return;
     }
-    if (!this.inPlace) return "none";
-    if (ev.inputType !== "insertReplacementText" && ev.inputType !== "deleteContentBackward") return "none";
-    this.valueRead = this.textarea.value;
+    if (!this.inPlace) return;
+    if (ev.inputType !== "insertReplacementText" && ev.inputType !== "deleteContentBackward") return;
+    this.diffBaseline = this.textarea.value;
     this.end = Math.max(this.start, caret);
-    if (this.end > this.start) return "update";
-    this.finishInPlace();
-    return "end";
+    if (this.end === this.start) this.finishInPlace();
   }
 
   /** Tell the controller that the key it was last given, whose `KeyboardEvent.key` is `key`, keeps its
@@ -201,11 +195,11 @@ export class CompositionController {
   private handleAnyTextareaChanges(): void {
     if (this.pendingTextareaChange) return;
     this.pendingTextareaChange = true;
-    this.valueRead = this.textarea.value;
+    this.diffBaseline = this.textarea.value;
     this.defer(() => {
       this.pendingTextareaChange = false;
       if (this.isComposing) return; // a composition started since — let it own the input
-      const oldValue = this.valueRead;
+      const oldValue = this.diffBaseline;
       const newValue = this.textarea.value;
       const diff = newValue.replace(oldValue, "");
       this.dataAlreadySent = diff;

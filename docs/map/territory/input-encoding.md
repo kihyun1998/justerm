@@ -142,11 +142,14 @@ From the source and the dated calls below.
   gives the same order, [xterm.js#6284](https://github.com/xtermjs/xterm.js/issues/6284)).
   `CompositionController.input` treats such a syllable as an *in-place composition*.
   - **It is sent once, when it is finished**: by the next inserted text, by a key that ends a composition
-    (`keydown`'s existing list), by a blur (before the focus report), or by other user input the widget
-    sends. The maintainer's call (2026-12-29), against a delete and a resend per change: an application
-    would act on those deletes (vim's normal mode), and WebKit would differ from Chromium. The cost they
-    accepted: the last syllable stays unsent until one of those happens. A syllable the input method
-    deletes is not sent.
+    (`keydown`'s existing list), by a blur (before the focus report), by a mouse press in the terminal, or
+    by other user input the widget sends. The maintainer's call (2026-12-29), against a delete and a resend
+    per change: an application would act on those deletes (vim's normal mode), and WebKit would differ from
+    Chromium. The cost they accepted: the last syllable stays unsent until one of those happens. A syllable
+    the input method deletes is not sent.
+  - **A mouse press finishes it before the press acts** (`onDown` in `Terminal.attach`), the maintainer's
+    call of the same day. Left open, the syllable was sent at the next key: an application that tracks the
+    mouse got the click first, and a selection made in between was dropped at the Cmd of a Cmd+C.
   - **Other user input finishes it first** (`Terminal.userInputSink`): a paste from a menu has no key
     before it, and `Terminal.input` has none, so either would reach the shell ahead of a syllable typed
     before it. A derivation. An event-driven composition is not finished there, since the input method
@@ -160,9 +163,10 @@ From the source and the dated calls below.
     The claim is forgotten in the next task: a claimed Ctrl chord inserts nothing, and WebKit's next
     syllable comes before its keydown, so a claim held until that keydown would swallow a syllable that
     starts with the same character. The claimed character comes within the key's own task in Chromium and
-    in Playwright's WebKit 26.5; the system WKWebView is unmeasured.
+    in Playwright's WebKit 26.5. In the system WKWebView (macOS 14.5) a claimed `q` came after its keydown
+    and was not sent.
   - **The 229 diff stays, for edits that come after their key** (Chromium). Each edit `input` handles
-    moves the diff's baseline (`valueRead`), so an edit is sent by one of the two and never by both. The
+    moves the diff's baseline (`diffBaseline`), so an edit is sent by one of the two and never by both. The
     textarea is not emptied while a diff waits (`clearable`): the diff would read that as a delete.
   - No WebKit check: the path needs a Hangul `insertText` outside a composition, which does not happen
     where composition events fire. [xterm.js#6285](https://github.com/xtermjs/xterm.js/pull/6285), open on
@@ -355,13 +359,16 @@ where a wrong byte is invisible until an application misbehaves.
 
 - **Where a real input method's candidate window appears with `white-space: pre` is unmeasured** (#1127):
   the browser tests insert text without an input method.
-- **In-place composition is measured for the macOS Korean 2-Set only** (#1128). Not measured: other Hangul
-  layouts, Hanja conversion, dictation, and iOS. A layout whose first insert is several conjoining jamo
-  would have it sent at once, and its later changes ignored. So would an input method that replaces text
-  that is not Hangul in place (`a`, then `â`): seen with scripted events, not with a real one.
-- **A mouse press does not finish an in-place composition** (#1128). Its syllable is sent at the next key,
-  so a selection made in between is cleared by that key, and a click an application tracks is sent first.
-  Seen with scripted events in Chromium and in Playwright's WebKit.
+- **In-place composition is measured for the macOS Korean 2-Set only** (#1128): macOS 14.5, WKWebView, with
+  keys a program made and handed to the view, so not a physical keyboard, Safari or PenTerm. Words, a
+  space, punctuation, Backspace inside a syllable and a syllable with Shift in it were each sent once and
+  in order, and the open syllable was drawn at the cursor. Not measured: other Hangul layouts, Hanja
+  conversion, dictation, and iOS. A layout whose first insert is several conjoining jamo would have it
+  sent at once, and its later changes ignored. So would an input method that replaces text that is not
+  Hangul in place (`a`, then `â`): seen with scripted events, not with a real one.
+- **Whether an input method goes on with a syllable that a mouse press finished is unmeasured** (#1128). If
+  it replaces the sent `하` with `한`, no in-place composition is open to take the change and it is not
+  sent. The same holds after a blur. Seen with scripted events in Chromium and in Playwright's WebKit.
 - **Zero governing records for the encoding**, in a territory where being wrong produces a
   misbehaving application rather than an error.
 - **Shift+Insert and Ctrl+Insert on macOS are unmeasured** (#1068). If a Mac browser reports a PC

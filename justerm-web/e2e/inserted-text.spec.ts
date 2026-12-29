@@ -6,8 +6,10 @@ const codePoints = (text: string): string =>
 const recordSent = (page: Page): string[] => {
   const sent: string[] = [];
   page.on("console", (m) => {
-    const [, kind, value] = m.text().match(/\[input\] (text|key|paste|focus) (.*?)(?: mods=\d+)?$/) ?? [];
+    const [, kind, value] = m.text().match(/\[(?:input|sel)\] (text|key|paste|focus|mouse|begin|clear)\b ?(.*?)(?: mods=\d+)?$/) ?? [];
     if (kind === undefined || value === undefined || value === "true") return;
+    if (kind === "begin" || kind === "clear") return void sent.push(`selection ${kind}`);
+    if (kind === "mouse") return void sent.push(`mouse ${value.split(" ")[0]}`);
     if (kind !== "key") return void sent.push(`${kind} ${value}`);
     const key = JSON.parse(value) as { type: string; char?: string };
     sent.push(`key ${JSON.stringify(key.char ?? key.type)}`);
@@ -120,6 +122,31 @@ test.describe("text an input method edits in place, with no composition events (
     await imeKey(page, "요");
     await page.evaluate(() => document.querySelector<HTMLTextAreaElement>("[data-justerm-input]")!.blur());
     await expect.poll(() => sent).toEqual(['text "세"', 'paste "ls"', 'text "요"', "focus false"]);
+  });
+
+  test("a mouse press sends the open syllable before the press an application tracks", async ({ page }) => {
+    await page.getByRole("button", { name: "App mouse: OFF" }).click();
+    await page.evaluate(() => document.querySelector<HTMLTextAreaElement>("[data-justerm-input]")!.focus());
+    const sent = recordSent(page);
+    await imeKey(page, "세");
+    await page.locator("#term").click({ position: { x: 50, y: 50 } });
+    await page.keyboard.press("Enter");
+    await expect.poll(() => sent.at(-1)).toBe('key "enter"');
+    expect(sent).toEqual(['text "세"', "mouse press", "mouse release", 'key "enter"']);
+  });
+
+  test("a selection made while a syllable is open survives the Cmd that follows", async ({ page }) => {
+    const sent = recordSent(page);
+    await imeKey(page, "녕");
+    const box = (await page.locator("#term").boundingBox())!;
+    await page.mouse.move(box.x + 30, box.y + 30);
+    await page.mouse.down();
+    await page.mouse.move(box.x + 200, box.y + 30, { steps: 4 });
+    await page.mouse.up();
+    await page.keyboard.press("Meta");
+    await page.keyboard.press("Enter");
+    await expect.poll(() => sent.at(-1)).toBe('key "enter"');
+    expect(sent).toEqual(['text "녕"', "selection begin", 'key "Meta"', "selection clear", 'key "enter"']);
   });
 
   test("a key the consumer claims is not sent, though its character lands in the textarea", async ({ page }) => {

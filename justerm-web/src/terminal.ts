@@ -568,6 +568,7 @@ export class Terminal {
       window.removeEventListener("mouseup", onUp);
     };
     const onDown = (e: MouseEvent): void => {
+      this.finishInPlace();
       this.focus(); // not `ta.focus()` — routes through the anchor re-sync (#631)
       this.renderer.restartCursorBlink?.();
       if (onScrollbar(e) || !router.down(e)) return;
@@ -598,15 +599,18 @@ export class Terminal {
   }
 
   private onTextareaInput(composition: CompositionController, e: InputEvent): void {
-    const commitPending = composition.composingInPlace;
-    const step = composition.input(e);
-    if (step === "start") {
-      this.inPlaceShown = true;
-      this.openComposition(commitPending);
+    const wasOpen = composition.composingInPlace;
+    composition.input(e);
+    if (composition.composingInPlace) {
+      if (!this.inPlaceShown) {
+        this.inPlaceShown = true;
+        this.openComposition(wasOpen);
+      }
+      this.showPreedit(composition.inPlaceText);
+      return;
     }
-    if (step === "start" || step === "update") this.showPreedit(composition.inPlaceText);
-    if (step === "end") this.finishInPlace();
-    this.clearTextareaWhenIdle();
+    if (wasOpen) this.finishInPlace();
+    else if (composition.clearable) this.clearTextareaWhenIdle();
   }
 
   private finishInPlace(): void {
