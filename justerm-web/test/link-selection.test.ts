@@ -14,7 +14,10 @@ const URI = "http://a.io";
 
 /** The widget's own router, selection and links over one screen: a link on row 0, columns 0..3
  * (`docs`), plain text on rows 1 and 2. */
-function rig(opts: { mask?: number; activates?: (ev: { ctrlKey: boolean }) => boolean; port?: LinkPort } = {}) {
+function rig(
+  opts: { mask?: number; activates?: (ev: { ctrlKey: boolean }) => boolean; port?: LinkPort; needsShift?: boolean } = {},
+) {
+  const state = { mask: opts.mask ?? 0 };
   const port = new StubSelectionPort();
   const primary: string[] = [];
   const opened: string[] = [];
@@ -31,6 +34,7 @@ function rig(opts: { mask?: number; activates?: (ev: { ctrlKey: boolean }) => bo
       onActivate: (uri) => opened.push(uri),
       onHover: (uri) => told.push(uri),
       onLeave: () => told.push("leave"),
+      ...(opts.needsShift ? { onHoverNeedsShift: (uri: string) => told.push(`Shift: ${uri}`) } : {}),
       ...(opts.activates ? { activates: opts.activates } : {}),
       ...(opts.port ? { port: opts.port } : {}),
     },
@@ -40,7 +44,7 @@ function rig(opts: { mask?: number; activates?: (ev: { ctrlKey: boolean }) => bo
   });
   links.applyFrame(frame(0, { 0: { text: "docs", link: 1 }, 1: { text: "plain" }, 2: { text: "more" } }, [URI]));
   const router = new PointerRouter({
-    mask: () => opts.mask ?? 0,
+    mask: () => state.mask,
     getGeometry: () => BOX,
     send: () => {},
     local: selection,
@@ -64,7 +68,7 @@ function rig(opts: { mask?: number; activates?: (ev: { ctrlKey: boolean }) => bo
     selection.mouseUp(at(3, 2));
     port.calls.length = 0;
   };
-  return { router, links, selection, port, primary, opened, told, shown, feed, click, selectText };
+  return { router, links, selection, port, primary, opened, told, shown, state, feed, click, selectText };
 }
 
 describe("Shift and a click on a link (#1129)", () => {
@@ -367,5 +371,192 @@ describe("a drag that starts on a link ends its hover (#1129)", () => {
     router.hover(at(9, 1));
 
     expect(told).toEqual(["http://b.io"]);
+  });
+});
+
+describe("a hovered link only a click with Shift would open (#1130)", () => {
+  const held = { buttons: 1 };
+  const SHIFT_URI = `Shift: ${URI}`;
+
+  it("a Shift click at the resting pointer opens it, and no motion of the click ends the hover", () => {
+    const { router, click, port, opened, told, shown } = rig({ mask: TRACKING, needsShift: true });
+    router.hover(at(1, 0));
+
+    click(shift(1, 0));
+
+    expect(opened).toEqual([URI]);
+    expect(port.calls).toEqual([]);
+    expect(told).toEqual([SHIFT_URI]);
+    expect(shown).toEqual([]);
+  });
+
+  it("a plain click there is the application's: it opens nothing and leaves the hover", () => {
+    const { router, click, opened, told } = rig({ mask: TRACKING, needsShift: true });
+    router.hover(at(1, 0));
+
+    click(at(1, 0));
+
+    expect(opened).toEqual([]);
+    expect(told).toEqual([SHIFT_URI]);
+  });
+
+  it("a drag the application is told of ends it off the pressed cell; no frame brings it back, the next motion does", () => {
+    const { router, told, feed } = rig({ mask: TRACKING | MouseEvents.Drag, needsShift: true });
+    router.hover(at(1, 0));
+
+    router.down(at(1, 0, held));
+    router.move(at(1, 0, { ...held, clientX: 17 }));
+    expect(told).toEqual([SHIFT_URI]);
+    router.move(at(2, 0, held));
+    expect(told).toEqual([SHIFT_URI, "leave"]);
+    feed(frame(1, { 2: { text: "tick" } }));
+    router.move(at(1, 0, held));
+    feed(frame(1, { 2: { text: "tock" } }));
+    router.up(at(1, 0));
+    feed(frame(1, { 2: { text: "tick" } }));
+    expect(told).toEqual([SHIFT_URI, "leave"]);
+    router.hover(at(3, 0));
+
+    expect(told).toEqual([SHIFT_URI, "leave", SHIFT_URI]);
+  });
+
+  it("a port answer that lands during that drag begins no hover", async () => {
+    const text = "see http://b.io";
+    let answer!: (line: LogicalLine) => void;
+    const { router, told, feed } = rig({
+      mask: TRACKING,
+      needsShift: true,
+      port: { lineAt: () => new Promise((resolve) => (answer = resolve)) },
+    });
+    feed(frame(1, { 1: { text } }));
+    router.hover(at(6, 1));
+    router.down(at(6, 1, held));
+    router.move(at(8, 1, held));
+
+    answer({ text, cells: [...text].map((_, col) => [1, col] as [number, number]) });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(told).toEqual([]);
+    router.up(at(8, 1));
+    router.hover(at(9, 1));
+
+    expect(told).toEqual(["Shift: http://b.io"]);
+  });
+
+  it("ends when the application stops tracking under a held press, and is a plain hover after the release", () => {
+    const { router, told, shown, state, feed } = rig({ mask: TRACKING, needsShift: true });
+    router.hover(at(1, 0));
+    router.down(at(1, 0, held));
+
+    state.mask = 0;
+    feed(frame(1, { 2: { text: "tick" } }));
+    expect(told).toEqual([SHIFT_URI, "leave"]);
+    router.up(at(1, 0));
+    feed(frame(1, { 2: { text: "tock" } }));
+
+    expect(told).toEqual([SHIFT_URI, "leave", URI]);
+    expect(shown).toEqual([URI]);
+  });
+
+  it("ends when the application stops tracking under a held Shift press, which still opens the link", () => {
+    const { router, told, state, feed, opened } = rig({ mask: TRACKING, needsShift: true });
+    router.hover(at(1, 0));
+    router.down(shift(1, 0));
+
+    feed(frame(1, { 2: { text: "tick" } }));
+    expect(told).toEqual([SHIFT_URI]);
+    state.mask = 0;
+    feed(frame(1, { 2: { text: "tock" } }));
+    expect(told).toEqual([SHIFT_URI, "leave"]);
+    router.up(shift(1, 0, { buttons: 0 }));
+
+    expect(opened).toEqual([URI]);
+  });
+
+  it("a consumer without the hook hears nothing, whatever the pointer does there without Shift", () => {
+    const { router, told, shown, feed } = rig({ mask: TRACKING });
+    router.hover(at(1, 0));
+    router.down(at(1, 0, held));
+    router.move(at(2, 0, held));
+    feed(frame(1, { 2: { text: "tick" } }));
+    router.up(at(2, 0));
+    router.hover(at(1, 0));
+
+    expect(told).toEqual([]);
+    expect(shown).toEqual([]);
+  });
+});
+
+describe("a hover a frame asks about again (#1130)", () => {
+  /** A port that answers what row 1 shows by then, and the rows it was asked for. */
+  function livePort() {
+    const asked: number[] = [];
+    const screen = { text: "" };
+    const port: LinkPort = {
+      lineAt: (row) => {
+        asked.push(row);
+        return Promise.resolve({ text: screen.text, cells: [...screen.text].map((_, col) => [row, col] as [number, number]) });
+      },
+    };
+    return { port, asked, screen };
+  }
+  const settled = () => new Promise((resolve) => setTimeout(resolve));
+
+  it.each([
+    ["a plain hover", 0, "http://b.io"],
+    ["a hover that needs Shift", TRACKING, "Shift: http://b.io"],
+  ])("is no motion: %s asks the port once, however often its row changes", async (_name, mask, uri) => {
+    const { port, asked, screen } = livePort();
+    const { router, feed, told } = rig({ mask, needsShift: true, port });
+    const show = async (text: string): Promise<void> => {
+      screen.text = text;
+      feed(frame(1, { 1: { text } }));
+      await settled();
+    };
+    await show("$");
+    router.hover(at(6, 1));
+    await settled();
+    router.hover(at(5, 1)); // the row's answer is held, so this asks nothing
+
+    for (let i = 0; i < 10; i++) await show(`line ${i}`);
+    await show("see http://b.io");
+    expect(asked).toEqual([1]);
+    expect(told).toEqual([]);
+    router.hover(at(7, 1));
+    await settled();
+
+    expect(asked).toEqual([1, 1]);
+    expect(told).toEqual([uri]);
+  });
+
+  it("is no motion where the application stops tracking and no question was asked before", async () => {
+    const { port, asked, screen } = livePort();
+    const { router, feed, state } = rig({ mask: TRACKING, port });
+    screen.text = "see http://b.io";
+    feed(frame(1, { 1: { text: screen.text } }));
+    router.hover(at(6, 1));
+
+    state.mask = 0;
+    feed(frame(1, { 2: { text: "tick" } }));
+    await settled();
+
+    expect(asked).toEqual([]);
+  });
+
+  it.each([
+    ["without the hook", false],
+    ["with it", true],
+  ])("does not begin at the cell a reported drag left, once the application stops tracking, %s", (_name, needsShift) => {
+    const { router, feed, state, told } = rig({ mask: TRACKING, needsShift });
+    router.hover(at(1, 0));
+    router.down(at(1, 0, { buttons: 1 }));
+    router.move(at(9, 2, { buttons: 1 }));
+    router.up(at(9, 2));
+    told.length = 0;
+
+    state.mask = 0;
+    feed(frame(1, { 1: { text: "tick" } }));
+
+    expect(told).toEqual([]);
   });
 });

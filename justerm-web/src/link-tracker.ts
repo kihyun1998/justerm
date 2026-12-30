@@ -7,11 +7,16 @@ import type { DecodedFrame, FlagBits } from "./types";
 export interface LinkTrackerDeps {
   flagBits: FlagBits;
   options: LinkOptions;
-  /** The pointer is over this link. */
+  /** The pointer is over this link, and a plain click would open it. */
   onHover(link: Link): void;
-  /** The pointer is over no link any more. */
+  /** The hover {@link onHover} began ended. */
   onLeave(): void;
   inFrame(): boolean;
+}
+
+interface Hover {
+  link: Link;
+  needsShift: boolean;
 }
 
 /** A port answer, held with the row it was asked for. */
@@ -21,6 +26,13 @@ interface CachedLine {
 }
 
 const NO_LINE: LogicalLine = { text: "", cells: [] };
+
+/** `ev` as it would be with Shift held. Field by field: a DOM event's fields are getters on its
+ * prototype, which a spread leaves behind. */
+function withShift(ev: MouseEventLike): MouseEventLike {
+  const { clientX, clientY, button, buttons, altKey, ctrlKey, metaKey, timeStamp } = ev;
+  return { clientX, clientY, button, buttons, shiftKey: true, altKey, ctrlKey, metaKey, timeStamp };
+}
 
 /** A link's cells as the renderer's stride-3 `(row, left, right)` spans: one per run of consecutive
  * columns on a row, rows outside `0..rows` dropped. */
@@ -69,20 +81,22 @@ export class LinkTracker {
   /** The event of the release being handled, for `onActivate`. */
   private releaseEv: MouseEventLike | undefined;
   private hoverEv: MouseEventLike | undefined;
-  private hovered: Link | undefined;
-  private told: Link | undefined;
+  private needsShift = false;
+  private hovered: Hover | undefined;
+  private told: Hover | undefined;
   private disposed = false;
 
   constructor(private readonly deps: LinkTrackerDeps) {
     this.regex = deps.options.regex ?? URL_REGEX;
     this.controller = new LinkController({
       onHover: (link) => {
-        this.hovered = link;
-        deps.onHover(link);
+        this.hovered = { link, needsShift: this.needsShift };
+        if (!this.needsShift) deps.onHover(link);
       },
       onLeave: () => {
+        const drawn = this.hovered?.needsShift === false;
         this.hovered = undefined;
-        deps.onLeave();
+        if (drawn) deps.onLeave();
       },
       onActivate: (uri) => {
         if (this.releaseEv) deps.options.onActivate(uri, this.releaseEv);
@@ -113,11 +127,19 @@ export class LinkTracker {
     }
   }
 
-  /** The pointer is over viewport cell `cell`, or over no cell whose press would act locally.
-   * `ev` carries the modifiers the consumer's {@link LinkOptions.activates} gate reads. */
-  pointer(cell: readonly [number, number] | undefined, ev?: MouseEventLike): void {
-    const gated = cell !== undefined && ev !== undefined && this.deps.options.activates?.(ev) === false;
-    this.cell = cell && !gated ? this.lead(cell) : undefined;
+  /** See {@link import("./pointer").LinkPointer.pointer}. A cell that needs Shift is no cell unless the
+   * consumer has {@link LinkOptions.onHoverNeedsShift}, and neither is one the consumer's
+   * {@link LinkOptions.activates} gate refuses. A resting pointer asks the port nothing. */
+  pointer(
+    cell: readonly [number, number] | undefined,
+    ev?: MouseEventLike,
+    needsShift = false,
+    resting = false,
+  ): void {
+    if (this.disposed) return;
+    this.cell = cell && this.counts(ev, needsShift) ? this.lead(cell) : undefined;
+    if (needsShift !== this.needsShift) this.controller.pointerLeave();
+    this.needsShift = needsShift;
     if (!this.cell) {
       this.controller.pointerLeave();
       this.announce();
@@ -127,9 +149,25 @@ export class LinkTracker {
     this.check();
     if (this.stale) this.refresh();
     this.controller.pointerMove(this.cell[0], this.cell[1]);
-    this.moved = true;
-    this.ask();
+    if (!resting) {
+      this.moved = true;
+      this.ask();
+    }
     this.announce();
+  }
+
+  private counts(ev: MouseEventLike | undefined, needsShift: boolean): boolean {
+    const { options } = this.deps;
+    if (needsShift && !options.onHoverNeedsShift) return false;
+    return !ev || options.activates?.(needsShift ? withShift(ev) : ev) !== false;
+  }
+
+  /** See {@link import("./pointer").LinkPointer.sameCell}. A cell outside the mirror is no cell, and no
+   * cell is the same as another. */
+  sameCell(a: readonly [number, number] | undefined, b: readonly [number, number] | undefined): boolean {
+    const from = a && this.lead(a);
+    const to = b && this.lead(b);
+    return from !== undefined && to !== undefined && from[0] === to[0] && from[1] === to[1];
   }
 
   announce(): void {
@@ -150,8 +188,7 @@ export class LinkTracker {
    * Returns whether it has stayed on that cell. */
   drag(cell: readonly [number, number] | undefined): boolean {
     if (!this.pressed) return false;
-    const at = cell && this.lead(cell);
-    if (at && at[0] === this.pressed[0] && at[1] === this.pressed[1]) return true;
+    if (this.sameCell(cell, this.pressed)) return true;
     this.pressed = undefined;
     this.controller.press(-1, -1);
     return false;
@@ -184,10 +221,26 @@ export class LinkTracker {
       this.told = undefined;
       this.deps.options.onLeave?.();
     }
-    const link = this.hovered;
-    if (!link || this.told || !this.hoverEv) return;
-    this.told = link;
-    this.deps.options.onHover?.(link.uri, this.hoverEv);
+    const hover = this.hovered;
+    if (!hover || this.told || !this.hoverEv) return;
+    this.told = hover;
+    const spans = hoverSpans(this.whole(hover.link.cells), this.rows);
+    if (hover.needsShift) this.deps.options.onHoverNeedsShift?.(hover.link.uri, this.hoverEv, spans);
+    else this.deps.options.onHover?.(hover.link.uri, this.hoverEv, spans);
+  }
+
+  /** A link's cells with both halves of each wide char, each cell once: a port's line names a wide
+   * char's lead alone, and a cell once per character in it. */
+  private whole(cells: Link["cells"]): Link["cells"] {
+    const m = this.mirror;
+    const out: Array<readonly [number, number]> = [];
+    for (const [row, col] of cells) {
+      const last = out.at(-1);
+      if (last && last[0] === row && last[1] >= col) continue;
+      out.push([row, col]);
+      if (m && row >= 0 && row < m.rows && col + 1 < m.cols && m.isSpacer(row, col + 1)) out.push([row, col + 1]);
+    }
+    return out;
   }
 
   /** The lead cell of a wide pair for its trailing half; any other cell as is; a cell outside the

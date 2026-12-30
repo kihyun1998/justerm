@@ -359,7 +359,8 @@ where a wrong byte is invisible until an application misbehaves.
   `CompositionController`'s `composing` / `active` predicates; a change to either moves the other.
 - [hyperlinks](hyperlinks.md) — `PointerRouter` hands a local primary press to the link tracker first,
   and holds a Shift press on a live link back from the selection until the pointer leaves the cell
-  (#1129); a change to the routing predicate changes which presses can open a link.
+  (#1129); a change to the routing predicate changes which presses can open a link, and which of the two
+  hover hooks a consumer hears (#1130).
 
 ## Known holes / open
 

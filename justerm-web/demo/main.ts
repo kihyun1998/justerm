@@ -1333,6 +1333,11 @@ term = new Terminal(source, renderer, {
       linkTold.push(uri);
       termContainer.title = uri;
     },
+    // #1130: over an application that tracks the mouse, only a click with Shift opens it.
+    onHoverNeedsShift: (uri, _ev, spans) => {
+      linkTold.push(`Shift+click: ${uri} @${[...spans].join(",")}`);
+      termContainer.title = `Shift+click: ${uri}`;
+    },
     onLeave: () => {
       linkTold.push(null);
       termContainer.title = "";
@@ -1812,7 +1817,8 @@ declare global {
     __linkProbe?: () => {
       opens: string[];
       hover: number[] | null;
-      /** What `onHover` / `onLeave` told the page, in order: a URI, or `null` for an end. */
+      /** What the hover hooks told the page, in order: a URI, `Shift+click: <uri> @<spans>` from
+       * `onHoverNeedsShift`, or `null` for an end. */
       told: Array<string | null>;
       cursor: string;
       geom: CellGeometry | null;

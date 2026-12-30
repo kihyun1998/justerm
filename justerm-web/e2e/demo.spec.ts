@@ -4200,7 +4200,48 @@ test.describe("links (#934)", () => {
 
     await expect.poll(async () => (await probe(page)).cursor).toBe("text");
     expect((await probe(page)).hover).toEqual([]);
-    expect((await probe(page)).told).toEqual([OSC8, null]);
+    expect((await probe(page)).told).toEqual([OSC8, null, `Shift+click: ${OSC8} @5,13,18`]);
+    await appMouse(page, "OFF");
+  });
+
+  test("over an application tracking presses the page is told a link needs Shift, and nothing is drawn (#1130)", async ({
+    page,
+  }) => {
+    await still(page);
+    await appMouse(page, "?1000");
+    const on = await cell(page, 3, 14);
+    const beside = await cell(page, 3, 16);
+    const needsShift = `Shift+click: ${OSC8} @3,13,18`;
+
+    await page.mouse.move(on.x, on.y);
+    await expect.poll(async () => (await probe(page)).told).toEqual([needsShift]);
+    const plain = await probe(page);
+    expect(plain.hover === null || plain.hover.length === 0).toBe(true);
+    expect(plain.cursor).not.toBe("pointer");
+
+    // Shift alone changes nothing; the next motion with it does.
+    await page.keyboard.down("Shift");
+    await page.waitForTimeout(200);
+    expect((await probe(page)).told).toEqual([needsShift]);
+    await page.mouse.move(beside.x, beside.y);
+    await expect.poll(async () => (await probe(page)).told).toEqual([needsShift, null, OSC8]);
+    expect((await probe(page)).hover).toEqual([3, 13, 18]);
+    expect((await probe(page)).cursor).toBe("pointer");
+    await page.keyboard.up("Shift");
+    await page.mouse.move(on.x, on.y);
+    await expect.poll(async () => (await probe(page)).told).toEqual([needsShift, null, OSC8, null, needsShift]);
+    expect((await probe(page)).cursor).toBe("text");
+
+    // A drag the application takes ends it at the first cell it leaves, for good.
+    await page.mouse.down();
+    await page.mouse.move(beside.x, beside.y, { steps: 4 });
+    await expect.poll(async () => (await probe(page)).told.at(-1)).toBe(null);
+    await page.mouse.up();
+    await page.evaluate(() => window.__output!(true));
+    await page.waitForTimeout(300);
+    await page.evaluate(() => window.__output!(false));
+    expect((await probe(page)).told).toEqual([needsShift, null, OSC8, null, needsShift, null]);
+    expect((await probe(page)).opens).toEqual([]);
     await appMouse(page, "OFF");
   });
 

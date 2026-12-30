@@ -133,9 +133,10 @@ export interface TerminalOptions {
    *
    * A link is live where a press would stay local: over an application that tracks presses it is
    * inert unless Shift is held, the same rule the selection follows. It opens on a single primary
-   * click whose press and release land on one cell of it. Hovering one sets the pointer cursor on
-   * {@link element} — a descendant with its own `cursor` style hides it — and underlines it through
-   * the renderer's `setLinkHover`; {@link import("./links").LinkOptions.onHover} tells you which.
+   * click whose press and release land on one cell of it. Hovering a live one sets the pointer cursor
+   * on {@link element} — a descendant with its own `cursor` style hides it — and underlines it through
+   * the renderer's `setLinkHover`; {@link import("./links").LinkOptions.onHover} tells you which. Of one
+   * hovered where it needs Shift, {@link import("./links").LinkOptions.onHoverNeedsShift} tells you.
    *
    * A click with Shift held opens the link and leaves the selection as it was, so you can give it a
    * meaning of its own in `onActivate`. So does a double click, which opens it once; without Shift its

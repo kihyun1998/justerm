@@ -58,6 +58,29 @@ Three more on #1129 the same day, the maintainer's picks from what its check pas
 - **Only the release of the button that pressed ends a local press**, so another button's neither opens
   the link nor ends a selection drag.
 
+Four on #1130 (2026-12-30, the maintainer's), for a consumer that says *Shift+click opens this* over an
+application that tracks presses, where #1129's hooks came only once Shift was held:
+
+- **A link only a click with Shift would open has a hook of its own**, `onHoverNeedsShift`, ended by the
+  same `onLeave`; which hook came says whether a plain click opens the link. A consumer that does not
+  define it sees no change. Rejected: an option with a flag on `onHover`, since a consumer that ignores
+  the flag tells its user a plain click works.
+- **Both hooks hand over the link's cells** (`spans`). PenTerm placed its note by the renderer's
+  `setLinkHover` call, which does not come where nothing is underlined. Rejected: cells on the new hook
+  only.
+- **The underline and the pointer cursor stay off there**: they say a plain click opens the link.
+- **Shift going down under a resting pointer is no change of the hover**, as #1129 left it, unlike
+  alacritty and ghostty
+  ([what the references do](../../agents/reference-facts.md#hovering-a-link-over-an-application-that-tracks-the-mouse--three-different-answers-1130-verified-2026-12-30)).
+
+Two fixes the maintainer took into #1130 the same day, each a change for every consumer:
+
+- **A frame never asks the port, for any hover**, which is #934's own call. Until then `Terminal`'s
+  `router.refresh` on each frame counted as motion: one motion and 100 frames that changed the pointer's
+  row asked 101 times. The tracker's own tests did not show it, since they call no router.
+- **A press the application takes, dragged off the pressed cell, forgets the hover.** Until then the
+  tracking ending before the next motion began a hover at the cell the pointer had left.
+
 Adjacent, not governing:
 
 - [ADR-0017 — mechanism vs policy](../../adr/0017-core-consumer-boundary-mechanism-vs-policy.md) —
@@ -145,8 +168,10 @@ the widget half from #934's derivations.
 
 - **The widget owns hover and click; the consumer owns opening.** A link is live exactly where a
   press would stay local (`pressGoesToApp`, Shift overriding), plus the consumer's `activates` gate,
-  so a Ctrl-to-follow consumer gets no underline on a plain hover. Deliberately unlike xterm.js, whose
-  Linkifier activates under mouse tracking too: a press the application takes never opens a link.
+  so a Ctrl-to-follow consumer gets no underline on a plain hover. A link only Shift would make live is
+  not underlined either, and is told of through `onHoverNeedsShift` (#1130). Deliberately unlike
+  xterm.js, whose Linkifier activates under mouse tracking too: a press the application takes never
+  opens a link.
 - **A click is press and release on the same cell of one link.** Leaving the pressed cell makes the
   gesture a selection, so dragging to copy a URL does not open it. A double click's first press still
   opens, as in every reference. Its later presses open nothing: `PointerRouter.up` names no cell to
@@ -165,20 +190,42 @@ the widget half from #934's derivations.
   alone would let either bring it back at the cell the drag left. It returns with the next buttonless
   motion. It comes after the selection has the motion, because the consumer's `onLeave` may dispose the
   widget and a tick started after that would never be stopped.
+- **A press the application takes is followed for the hover too** (#1130), since a hover that needs Shift
+  can stand when one begins. The links are not handed the press: `PointerRouter.move` compares the last
+  hover's cell with the motion's (`LinkPointer.sameCell`, which knows a wide char's halves), after
+  reporting the motion, and calls `leave` where they differ. This also ends a plain hover that Shift
+  brought, where the press came after Shift was let go; until #1130 its underline outlived the drag.
+- **During any press a frame re-asks nothing, save that one which stops the tracking ends a hover that
+  needs Shift** (#1130), a Shift press the widget keeps included. The plain hover begins with the first
+  frame or motion after the release. `PointerRouter` keeps `hoverNeedsShift` for this, since the mask
+  has already changed by the time the frame asks.
+- **A buttonless motion is reported before the links hear of it** (#1130), as a drag is: the hook they
+  call may throw or dispose the widget, and the application is owed its report.
+- **Which click opens a link is part of its hover** (#1130). `LinkTracker.pointer` takes `needsShift` from
+  the router and ends the standing hover where it changed, so the same link under the pointer goes
+  `onLeave`, then the other hook. The drawing follows only a hover that does not need Shift.
+- **`activates` is asked about the click that would open the link** (#1130): for a hover that needs Shift
+  that is a click with Shift added, not the motion as it came. `withShift` copies the fields one by one,
+  because a DOM event's are getters on its prototype and a spread leaves them behind.
+- **The `spans` a consumer gets cover a wide char whole and name each cell once** (`LinkTracker.whole`,
+  #1130). A port's line names a wide char's lead alone, and a combining mark's cell once per character,
+  so without it a URL ending in `한` stopped a column short. The renderer is still handed the raw spans
+  and widens them itself.
 - **The consumer's hover hooks run after the frame is presented, never inside it** (#1129).
   `LinkTracker.announce` compares what the consumer was last told (`told`) with what stands (`hovered`),
   does nothing while `inFrame` answers yes, and `Terminal` calls it last in the frame path. Either hook
   may dispose the widget or push a frame, so `tell` reads the state again after each one. A hook that
   throws therefore costs no present, one that disposes the widget leaves nothing running on a dead
-  renderer, and a frame that both draws a link and starts mouse tracking announces nothing. On `dispose`
-  it runs after the renderer's own, for the first reason.
-- **A link a frame moves is a new hover** (`onLeave`, then `onHover` with the same URI), because
+  renderer, and a frame that both draws a link and starts mouse tracking announces only the hover that
+  needs Shift. On `dispose` it runs after the renderer's own, for the first reason.
+- **A link a frame moves is a new hover** (`onLeave`, then the hook again with the same URI), because
   `sameLink` compares cells; the underline is redrawn on the same transition.
 - **A web-side OSC 8 link is a contiguous run of one URI** (`CellMirror.osc8Links`), continuing past a
   row's end only where the row soft-wraps. The frame-local index cannot identify an open across frames,
   so contiguity is the proxy.
 - **Only pointer motion asks the port**, so questions follow the rows the pointer crosses whatever the
-  output rate — the "no per-frame IPC call" requirement of #934.
+  output rate — the "no per-frame IPC call" requirement of #934. `PointerRouter.refresh` hands its
+  re-asked hover over as `resting`, and `LinkTracker.pointer` then neither asks nor counts a motion.
 - **An answer is kept only while the mirror shows it cell for cell**: every character in its cell,
   every other cell of its rows blank, its rows wrapping into each other and the rows around it not.
   Text-per-row was not enough — a row that starts to wrap keeps its text, and the cached cut-off URL
@@ -206,7 +253,7 @@ the widget half from #934's derivations.
 - `justerm-web/src/link-tracker.ts` — `LinkTracker`, `hoverSpans`
 - `justerm-web/src/cell-mirror.ts` — `CellMirror`'s `osc8Links`, the per-cell URI column
 - `justerm-web/src/pointer.ts` — `pressGoesToApp`, `cellAt`, `LinkPointer`, `PointerRouterDeps`,
-  `PointerRouter`'s `press` / `followPress` / `leave`
+  `PointerRouter`'s `press` / `followPress` / `hoverLinks` / `leave`
 - `justerm-web/test/link-selection.test.ts` — the router, the selection and the links together
 - `justerm-renderer/src/frame.rs` — `pack_instances`; `overlay.rs` — `Overlay::is_link_hovered`; `webgl/grid_state.rs` — `set_link_hover`
 
@@ -223,6 +270,8 @@ the widget half from #934's derivations.
   — the URI axis behind `MAX_LINK_URI`.
 - [Shift and a press on a link](../../agents/reference-facts.md#shift-and-a-press-on-a-link--all-three-act-on-the-selection-at-the-press-1129-verified-2026-12-30)
   — what each does to the selection at that press.
+- [Hovering a link over an application that tracks the mouse](../../agents/reference-facts.md#hovering-a-link-over-an-application-that-tracks-the-mouse--three-different-answers-1130-verified-2026-12-30)
+  — which show it without Shift, and which re-check when Shift goes down.
 
 Still unpinned: the `HAS_EXTENDED` claim is a statement about another implementation's bit layout,
 held in a `cell.rs` comment with no row.
@@ -235,6 +284,8 @@ held in a `cell.rs` comment with no row.
 - [a decoded frame's columns are getters](../invariant/decoded-columns-are-getters.md) — `link` and
   `linkTable` meet a consumer as accessors, so `osc8Links` destructures them once before walking the
   span directory. Load-bearing, not style.
+- [a span covers a wide pair whole](../invariant/a-span-covers-a-wide-pair-whole.md) — the spans handed
+  to the hover hooks reach a consumer that cannot see where the pairs are.
 - [a pointer coordinate is bounded by its producer](../invariant/pointer-coordinates-are-bounded-by-their-producer.md)
   — the widget's link converter owes the bound, and refuses where its siblings clamp.
 

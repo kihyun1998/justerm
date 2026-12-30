@@ -44,9 +44,17 @@ export interface LocalPointer {
 /** The link half of the pointer — the shape {@link import("./link-tracker").LinkTracker} has (#934).
  * A cell is a viewport `[row, col]`, or `undefined` for a pointer outside the grid. */
 export interface LinkPointer {
-  /** A buttonless pointer is over `cell`; `undefined` also when a press there would not stay local.
-   * `ev` is the motion, for its modifiers. */
-  pointer(cell: readonly [number, number] | undefined, ev?: MouseEventLike): void;
+  /** A buttonless pointer is over `cell`. `ev` is the motion, for its modifiers. `needsShift`: the
+   * application would take a press there, and Shift would keep it local. `resting`: the pointer has not
+   * moved since `ev` was last handed over, and the question is asked again for a frame. */
+  pointer(
+    cell: readonly [number, number] | undefined,
+    ev?: MouseEventLike,
+    needsShift?: boolean,
+    resting?: boolean,
+  ): void;
+  /** Whether `a` and `b` are one cell to the pointer, as the two halves of a wide char are. */
+  sameCell(a: readonly [number, number] | undefined, b: readonly [number, number] | undefined): boolean;
   /** A primary press that stays local. Returns whether it pressed a link a click would open. */
   press(cell: readonly [number, number] | undefined, ev: MouseEventLike): boolean;
   /** That press's pointer moved to `cell`. Returns whether it has stayed on the pressed cell. */
@@ -107,6 +115,8 @@ export class PointerRouter {
   private press: LocalPress | undefined;
   /** The last buttonless motion over the element, until the pointer leaves it. */
   private lastHover: MouseEventLike | undefined;
+  /** Whether the application would have taken a press at the last hover handed to the links. */
+  private hoverNeedsShift = false;
 
   constructor(private readonly deps: PointerRouterDeps) {}
 
@@ -174,24 +184,29 @@ export class PointerRouter {
       return;
     }
     if (this.gesture !== "app") return;
-    if (ev.buttons === 0) {
-      this.gesture = "none"; // its release never arrived
-      return;
-    }
-    if ((this.deps.mask() & MouseEvents.Drag) !== 0) this.report(ev, "motion");
+    if (ev.buttons === 0) this.gesture = "none"; // its release never arrived
+    else if ((this.deps.mask() & MouseEvents.Drag) !== 0) this.report(ev, "motion");
+    const { links } = this.deps;
+    if (!links || !this.lastHover) return;
+    const geom = this.deps.getGeometry();
+    if (!links.sameCell(cellAt(this.lastHover, geom), cellAt(ev, geom))) this.leave();
   }
 
   /** Motion over the element. */
   hover(ev: MouseEventLike): void {
     if (this.gesture !== "none" || ev.buttons !== 0) return;
     this.lastHover = ev;
-    this.hoverLinks(ev);
     if ((this.deps.mask() & MouseEvents.Move) !== 0) this.report(ev, "motion");
+    this.hoverLinks(ev);
   }
 
-  /** Ask the last hover's question again — a frame may have changed the mask under a resting pointer. */
+  /** Ask the last hover's question again — a frame may have changed the mask under a resting pointer.
+   * During a press it only ends a hover that no longer needs Shift. */
   refresh(): void {
-    if (this.gesture === "none" && this.lastHover) this.hoverLinks(this.lastHover);
+    const ev = this.lastHover;
+    if (!ev) return;
+    if (this.gesture === "none") this.hoverLinks(ev, true);
+    else if (this.hoverNeedsShift && (this.deps.mask() & MouseEvents.Down) === 0) this.deps.links?.pointer(undefined);
   }
 
   /** The pointer left the element, or moved onto something over it that is not the grid. */
@@ -201,10 +216,9 @@ export class PointerRouter {
   }
 
   /** Hover says what a press here would do, so it asks the press's own question. */
-  private hoverLinks(ev: MouseEventLike): void {
-    const links = this.deps.links;
-    if (!links) return;
-    links.pointer(pressGoesToApp(this.deps.mask(), ev) ? undefined : cellAt(ev, this.deps.getGeometry()), ev);
+  private hoverLinks(ev: MouseEventLike, resting = false): void {
+    this.hoverNeedsShift = pressGoesToApp(this.deps.mask(), ev);
+    this.deps.links?.pointer(cellAt(ev, this.deps.getGeometry()), ev, this.hoverNeedsShift, resting);
   }
 
   /** A release during a gesture. */

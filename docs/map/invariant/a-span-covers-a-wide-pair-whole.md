@@ -30,14 +30,16 @@ reallocation), so "the next column is my spacer" is false in normal operation.
 
 The producers sit in different layers and share no seam before the cells are known:
 `Term::selection_range` and `Term::match_spans` are core's, a decoration rect is the consumer's, the
-caret comes from the application's cursor. So the rule is spelled twice on purpose, and the two
-spellings do not call each other (re-verified at HEAD 7bb31f7):
+caret comes from the application's cursor. So the rule is spelled once per layer on purpose, and the
+spellings do not call each other (core and renderer re-verified at HEAD 7bb31f7, web added by #1130):
 
 - core — `justerm-core/src/term/selection.rs — Term::pair_start` / `Term::pair_end`, used by selection
   and by `term/search.rs — Term::match_spans`, so `selection_range` and `selection_text` agree on what a
   selection contains.
 - renderer — `justerm-renderer/src/pair.rs — partner_at`, the paint-site rule every span passes
   through: `overlay.rs`, `decoration.rs`, `cursor.rs — cursor_cells_at`, and `frame.rs`'s packer.
+- web — `justerm-web/src/link-tracker.ts — LinkTracker.whole`, for the one range that reaches a consumer
+  and not the paint site: a hovered link's `spans`.
 
 Each layer is locally correct with a half-rule; the disagreement shows only as a glyph split down the
 middle. A per-cell **gate** reaches it too (#791): `I_neighbour` (ink crossing into the cell above or
@@ -71,6 +73,8 @@ had in mind. Two of the producers are core's and never reach the consumer.
   spacer, so the position core reports can be half a pair.
 - [caret drawing](../territory/caret-drawing.md) — `justerm-renderer/src/cursor.rs — cursor_cells_at`
   widens the caret to the whole pair through `pair::partner_at`, moving it back onto the lead.
+- [hyperlinks](../territory/hyperlinks.md) — the `spans` of the hover hooks. A detected URL's cells skip
+  every spacer, since they come from a logical line.
 - [damage](../territory/damage.md) — a site found working #826 and not fixed:
   `justerm-core/src/term.rs — Term::frame_damage` folds the cursor in per cell (old and new cell), while
   the renderer's caret moves left onto the lead when it stands on a spacer, lighting a column the frame
@@ -105,12 +109,15 @@ paints two cells while `selection_text` returns neither half, because a spacer e
 - **#826** — the damage-fold site above.
 - **#914** — the empty-range exception.
 - **#967** — the paint writer.
+- **#1130** — a hovered link's spans, handed to a consumer for the first time. The renderer had widened
+  them at the paint site, so the underline never showed the half they lacked.
 
 ## Where it will recur
 
 - **A new span kind** — a fifth overlay group, a hover highlight, a bracket-match indicator. If it
-  colours or bounds a column range and does not go through `partner_at` (renderer) or `pair_start` /
-  `pair_end` (core), it lacks the rule.
+  colours or bounds a column range and does not go through `partner_at` (renderer), `pair_start` /
+  `pair_end` (core) or `LinkTracker.whole` (web), it lacks the rule. Showing a consumer a range only the
+  renderer read until then is one (#1130).
 - **A new per-cell gate** on a glyph's ink or colour: a pair is one glyph, so a per-cell decision must
   be reconciled across both halves.
 - **A new bound.** A clamp of an outside coordinate onto a real cell can land on a spacer;

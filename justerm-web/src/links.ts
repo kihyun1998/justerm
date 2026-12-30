@@ -122,20 +122,43 @@ export interface LinkOptions {
    *
    * `ev` is the pointer's last motion. A hover can also begin under a resting pointer, when a frame
    * draws a link there or {@link port} answers, and `ev` is then the motion that brought it there.
+   *
+   * `spans` is where the link is on screen, to place a note by: `[row, left, right]` three numbers at
+   * a time, one run of columns each, in reading order; a row can hold more than one. Rows and columns
+   * count from 0 at the viewport's top left, and `right` is the run's last column. The array is made
+   * for this call and yours to keep; a link that moves is a new hover with new spans.
    */
-  onHover?(uri: string, ev: MouseEventLike): void;
+  onHover?(uri: string, ev: MouseEventLike, spans: Uint32Array): void;
   /**
-   * The hover {@link onHover} announced ended: the pointer left the link, a drag that started on it
-   * left the pressed cell, a frame removed or moved it, a press there would now go to the application,
-   * {@link activates} answered no, or the widget was disposed. Called once per `onHover`, and before
-   * the next one when the pointer goes from one link to another.
+   * The pointer is over the link `uri`, and only a click with Shift would activate it: the application
+   * tracks presses and takes a plain click. For a note that says so. The arguments are
+   * {@link onHover}'s. The widget draws no underline and no pointer cursor here, since they say a plain
+   * click opens the link.
+   *
+   * One hover is announced through one of the two hooks. It goes from one to the other, with
+   * {@link onLeave} between, when the pointer moves with Shift newly held or let go, and when the
+   * application starts or stops tracking presses. Shift going down or up under a resting pointer
+   * announces nothing until the pointer moves.
+   *
+   * Leave it out and such a link is no hover at all: no hook is called, and neither {@link port} nor
+   * {@link activates} is asked about it.
+   */
+  onHoverNeedsShift?(uri: string, ev: MouseEventLike, spans: Uint32Array): void;
+  /**
+   * The hover {@link onHover} or {@link onHoverNeedsShift} announced ended: the pointer left the link,
+   * a drag that started on it left the pressed cell, a frame removed or moved it, the click that would
+   * activate it changed between a plain one and one with Shift, {@link activates} answered no, or the
+   * widget was disposed. Called once per announced hover, and before the next one when the pointer goes
+   * from one link to another.
    */
   onLeave?(): void;
   /** Where plain-text URL detection reads its text. Omit it and only OSC 8 links are live. */
   port?: LinkPort;
   /** The URL pattern, run over each logical line. Defaults to {@link URL_REGEX}. */
   regex?: RegExp;
-  /** Whether a press with these modifiers may activate a link. Defaults to every press. */
+  /** Whether a press with these modifiers may activate a link. Defaults to every press. Asked about a
+   * hover too: with the motion's own event or, before {@link onHoverNeedsShift}, with a plain object
+   * holding that event's {@link MouseEventLike} fields and `shiftKey` true. */
   activates?(ev: MouseEventLike): boolean;
 }
 
@@ -187,7 +210,7 @@ export class LinkController {
     this.resolve(row, col);
   }
 
-  /** The pointer left the grid, or its press would not act locally. Fires leave if hovering. */
+  /** The pointer is over no cell a click could open a link at. Fires leave if hovering. */
   pointerLeave(): void {
     this.last = undefined;
     if (this.hovered) this.onLeave();

@@ -3921,3 +3921,18 @@ was drawn from `:361` alone, a correct citation with a wrong conclusion (rule 3)
 So none of the three holds a Shift press back until it is known to be a click. The C xterm was not
 read for this. The files were read raw at the pins, `../.refs` not being on the machine; each one's git
 blob hash matched the pinned commit's.
+
+## Hovering a link over an application that tracks the mouse — three different answers (#1130, verified 2026-12-30)
+
+| Fact | Reference | Site |
+|---|---|---|
+| A hovered link gets the underline, the pointer cursor and `ILink.hover` with no look at mouse tracking: the file reads no mouse mode, and its motion listener is its own, on the element | xterm.js | `src/browser/Linkifier.ts:55`, `:249-270`, `:325-339` @ `699f553` |
+| Its two drawings can be turned off per link, `ILink.decorations`' `underline` and `pointerCursor`, and `hover` still comes | xterm.js | `src/browser/Linkifier.ts:264-267`, `:328-338` @ `699f553` |
+| In mouse mode a link is highlighted only with Shift among the held modifiers, and a modifier change marks the highlight for a re-check without motion | alacritty | `alacritty/src/display/hint.rs:395-406`, `alacritty/src/input/mod.rs:977-986` @ `852e971` |
+| With the application tracking the mouse, a motion looks for a link only with Shift held, so its host is told of none without it. A modifier change under a resting pointer looks again, or clears what was shown | ghostty | `src/Surface.zig:4602-4611`, `:2733-2770` @ `e6e26e1` |
+| While the left button is held and the pointer has left the pressed cell, no link is hovered | ghostty | `src/Surface.zig:1603-1619` @ `e6e26e1` |
+
+So none tells its host *this link needs Shift*: xterm.js does not say a plain click also reaches the
+application, and the other two say nothing until Shift is down. The C xterm was not read for this. The
+files were read raw at the pins, `../.refs` not being on the machine; each one's git blob hash matched
+the pinned commit's.

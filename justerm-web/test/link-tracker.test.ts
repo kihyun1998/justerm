@@ -644,3 +644,253 @@ describe("LinkTracker — telling the consumer which link is hovered (#1129)", (
     expect(told).toEqual(["http://a.io", "leave"]);
   });
 });
+
+describe("LinkTracker — a link only a click with Shift would open (#1130)", () => {
+  type Told = [hook: "onHover" | "onHoverNeedsShift", uri: string, ev: MouseEventLike, spans: number[]] | "leave";
+  function listening(options: Partial<LinkOptions> = {}, inFrame: () => boolean = () => false) {
+    const told: Told[] = [];
+    const { t, hovers } = tracker(
+      {
+        onHover: (uri, e, spans) => told.push(["onHover", uri, e, [...spans]]),
+        onHoverNeedsShift: (uri, e, spans) => told.push(["onHoverNeedsShift", uri, e, [...spans]]),
+        onLeave: () => told.push("leave"),
+        ...options,
+      },
+      inFrame,
+    );
+    return { t, told, hovers };
+  }
+  const URI = "http://a.io";
+  const docs = () => frame(0, { 0: { text: "docs", link: 1 } }, [URI]);
+  const hook = (e: Told): string => (e === "leave" ? e : e[0]);
+
+  it("comes through its own hook with the motion and the link's cells, and nothing is drawn", () => {
+    const { t, told, hovers } = listening();
+    t.applyFrame(docs());
+    const first = ev({ clientX: 1 });
+
+    t.pointer([0, 1], first, true);
+    t.pointer([0, 2], ev({ clientX: 2 }), true);
+
+    expect(told).toEqual([["onHoverNeedsShift", URI, first, [0, 0, 3]]]);
+    expect(hovers).toEqual([]);
+
+    t.pointer([0, 9], ev(), true);
+
+    expect(told.slice(1)).toEqual(["leave"]);
+    expect(hovers).toEqual([]);
+  });
+
+  it("`onHover` hands over the link's cells too, one span per row it covers", () => {
+    const { t, told } = listening();
+    t.applyFrame(frame(0, { 0: { text: "x".repeat(COLS), link: 1, wraps: true }, 1: { text: "docs", link: 1 } }, [URI]));
+    const e = ev();
+
+    t.pointer([1, 1], e);
+
+    expect(told).toEqual([["onHover", URI, e, [0, 0, COLS - 1, 1, 0, 3]]]);
+  });
+
+  it("goes from one hook to the other as Shift comes and goes with the motion, and the drawing with it", () => {
+    const { t, told, hovers } = listening();
+    t.applyFrame(docs());
+
+    t.pointer([0, 1], ev(), true);
+    t.pointer([0, 1], ev({ shiftKey: true }), false);
+    expect(told.map(hook)).toEqual(["onHoverNeedsShift", "leave", "onHover"]);
+    expect(hovers.map((h) => (h === "leave" ? h : h.uri))).toEqual([URI]);
+    t.pointer([0, 1], ev(), true);
+
+    expect(told.map(hook).slice(3)).toEqual(["leave", "onHoverNeedsShift"]);
+    expect(hovers.at(-1)).toBe("leave");
+  });
+
+  it.each([
+    ["starts", false, true, "onHover", "onHoverNeedsShift"],
+    ["stops", true, false, "onHoverNeedsShift", "onHover"],
+  ])("a frame that %s the tracking tells the change once it is presented", (_name, was, is, before, after) => {
+    let inFrame = false;
+    const { t, told } = listening({}, () => inFrame);
+    t.applyFrame(docs());
+    const e = ev();
+    t.pointer([0, 1], e, was);
+
+    inFrame = true;
+    t.applyFrame(frame(1, { 2: { text: "tick" } }));
+    t.pointer([0, 1], e, is);
+    expect(told.map(hook)).toEqual([before]);
+    inFrame = false;
+    t.announce();
+
+    expect(told.map(hook)).toEqual([before, "leave", after]);
+  });
+
+  it("without the hook is no hover: nothing told or drawn, and neither the port nor the gate is asked", () => {
+    const port = new HeldPort();
+    let gate = 0;
+    const { t, told, hovers } = listening({ onHoverNeedsShift: undefined, port, activates: () => (gate++, true) });
+    t.applyFrame(docs());
+
+    t.pointer([0, 1], ev(), true);
+    t.pointer([1, 1], ev(), true);
+
+    expect({ told, hovers, asked: port.asked, gate }).toEqual({ told: [], hovers: [], asked: [], gate: 0 });
+  });
+
+  it("asks the port, and hands over the URL it answers", async () => {
+    const port = new HeldPort();
+    const { t, told } = listening({ port });
+    t.applyFrame(frame(0, { 0: { text: "see http://b.io" } }));
+    const e = ev();
+
+    t.pointer([0, 5], e, true);
+    expect(port.asked).toEqual([0]);
+    await port.answer(lineOf(0, "see http://b.io"));
+
+    expect(told).toEqual([["onHoverNeedsShift", "http://b.io", e, [0, 4, 14]]]);
+  });
+
+  it("asks the consumer's gate about the click that would open it: this motion's fields, with Shift", () => {
+    // A DOM event's fields are getters on its prototype.
+    class DomLike {
+      get clientX() { return 7; }
+      get clientY() { return 8; }
+      get button() { return 0; }
+      get buttons() { return 0; }
+      get shiftKey() { return false; }
+      get altKey() { return true; }
+      get ctrlKey() { return true; }
+      get metaKey() { return true; }
+      get timeStamp() { return 9; }
+    }
+    const asked: MouseEventLike[] = [];
+    let answer = true;
+    const { t, told } = listening({ activates: (e) => (asked.push(e), answer) });
+    t.applyFrame(docs());
+    const motion = new DomLike();
+
+    t.pointer([0, 1], motion, true);
+    expect(asked).toEqual([
+      { clientX: 7, clientY: 8, button: 0, buttons: 0, shiftKey: true, altKey: true, ctrlKey: true, metaKey: true, timeStamp: 9 },
+    ]);
+    expect(told).toEqual([["onHoverNeedsShift", URI, motion, [0, 0, 3]]]);
+    answer = false;
+    t.pointer([0, 1], motion, true);
+    expect(told.slice(1)).toEqual(["leave"]);
+
+    // Of a click the widget keeps anyway, the motion itself.
+    t.pointer([0, 1], motion, false);
+    expect(asked.at(-1)).toBe(motion);
+  });
+
+  it("ends and begins again where a frame moves the link, with its new cells", () => {
+    const { t, told } = listening();
+    t.applyFrame(docs());
+    t.pointer([0, 1], ev(), true);
+
+    t.applyFrame(frame(1, { 0: { text: "documents", link: 1 } }, [URI]));
+    t.announce();
+
+    expect(told.map((e) => (e === "leave" ? e : e[3]))).toEqual([[0, 0, 3], "leave", [0, 0, 8]]);
+  });
+
+  it("ends when the widget is disposed on it", () => {
+    const { t, told } = listening();
+    t.applyFrame(docs());
+    t.pointer([0, 1], ev(), true);
+
+    t.dispose();
+
+    expect(told.map(hook)).toEqual(["onHoverNeedsShift", "leave"]);
+  });
+
+  it.each([
+    ["ends in a wide char", "http://a.io/한", [1, 0, 13]],
+    ["goes on after one", "http://a.io/한x", [1, 0, 14]],
+    ["holds two in a row", "http://a.io/한한", [1, 0, 15]],
+  ])("hands over both halves of a wide char, found in text or declared: a link that %s", async (_name, text, spans) => {
+    const port = new HeldPort();
+    const found = listening({ port });
+    found.t.applyFrame(frame(0, { 1: { text } }));
+    found.t.pointer([1, 0], ev(), true);
+    await port.answer(lineOf(1, text));
+    const declared = listening();
+    declared.t.applyFrame(frame(0, { 1: { text, link: 1 } }, [text]));
+    declared.t.pointer([1, 0], ev(), true);
+
+    expect(found.told.map((e) => (e === "leave" ? e : e[3]))).toEqual([spans]);
+    expect(declared.told.map((e) => (e === "leave" ? e : e[3]))).toEqual([spans]);
+  });
+
+  it("hands over a cell that holds two characters once", async () => {
+    const port = new HeldPort();
+    const { t, told } = listening({ port });
+    // Core names the cell of a combining mark once per character in it.
+    const plain = frame(0, { 1: { text: "http://a.io/ex" } });
+    t.applyFrame({ ...plain, extra: [...Array(12).fill(0), 1, ...Array(COLS - 13).fill(0)], sideTable: ["\u0301"] });
+    t.pointer([1, 0], ev(), true);
+    const cells = [...Array(13).keys(), 12, 13].map((col) => [1, col] as [number, number]);
+    await port.answer({ text: "http://a.io/e\u0301x", cells });
+
+    expect(told.map((e) => (e === "leave" ? e : e[3]))).toEqual([[1, 0, 13]]);
+  });
+
+  it("hands over only the rows on screen of a link that wraps in from above, and stops at the last column", async () => {
+    const port = new HeldPort();
+    const { t, told } = listening({ port });
+    const tail = "한".repeat(COLS / 2);
+    t.applyFrame(frame(0, { 0: { text: tail } }));
+    t.pointer([0, 0], ev(), true);
+    await port.answer(wrapped(-1, "http://a.io/".padEnd(COLS, "x"), tail));
+
+    expect(told.map((e) => (e === "leave" ? e : e[3]))).toEqual([[0, 0, COLS - 1]]);
+  });
+
+  it("hands over only the rows on screen of a link that wraps out past the bottom", async () => {
+    const port = new HeldPort();
+    const { t, told } = listening({ port });
+    const head = "http://a.io/".padEnd(COLS, "x");
+    t.applyFrame(frame(0, { [ROWS - 1]: { text: head, wraps: true } }));
+    t.pointer([ROWS - 1, 0], ev(), true);
+    await port.answer(wrapped(ROWS - 1, head, "한한"));
+
+    expect(told.map((e) => (e === "leave" ? e : e[3]))).toEqual([[ROWS - 1, 0, COLS - 1]]);
+  });
+
+  it("hands over a wide char with a mark on it as its two cells", async () => {
+    const port = new HeldPort();
+    const { t, told } = listening({ port });
+    const plain = frame(0, { 1: { text: "http://a.io/한x" } });
+    t.applyFrame({ ...plain, extra: [...Array(12).fill(0), 1, ...Array(COLS - 13).fill(0)], sideTable: ["\u0301"] });
+    t.pointer([1, 0], ev(), true);
+    const cells = [...Array(13).keys(), 12, 14].map((col) => [1, col] as [number, number]);
+    await port.answer({ text: "http://a.io/한\u0301x", cells });
+
+    expect(told.map((e) => (e === "leave" ? e : e[3]))).toEqual([[1, 0, 14]]);
+  });
+
+  it("hears nothing after dispose, whatever the pointer does", () => {
+    const { t, told, hovers } = listening();
+    t.applyFrame(docs());
+
+    t.dispose();
+    t.pointer([0, 1], ev(), true);
+    t.pointer([0, 1], ev());
+
+    expect({ told, hovers }).toEqual({ told: [], hovers: [] });
+  });
+
+  it("counts the two halves of a wide char as one cell, and no cell as none", () => {
+    const { t } = listening();
+    t.applyFrame(frame(0, { 0: { text: "한docs", link: 1 } }, [URI]));
+
+    expect([t.sameCell([0, 0], [0, 1]), t.sameCell([0, 1], [0, 0]), t.sameCell([0, 2], [0, 2])]).toEqual([true, true, true]);
+    expect([
+      t.sameCell([0, 0], [0, 2]),
+      t.sameCell([0, 0], [1, 0]),
+      t.sameCell([0, 0], undefined),
+      t.sameCell(undefined, undefined),
+      t.sameCell([ROWS, 0], [ROWS, 0]),
+    ]).toEqual([false, false, false, false, false]);
+  });
+});

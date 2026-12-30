@@ -31,8 +31,11 @@ class RecordingLinks implements LinkPointer {
   link: string | undefined;
   private pressed: string | undefined;
   private cell = (c: readonly [number, number] | undefined) => (c ? `${c[0]},${c[1]}` : "none");
-  pointer(cell: readonly [number, number] | undefined): void {
-    this.calls.push(`pointer(${this.cell(cell)})`);
+  pointer(cell: readonly [number, number] | undefined, _ev?: unknown, needsShift?: boolean, resting?: boolean): void {
+    this.calls.push(`pointer(${this.cell(cell)}${needsShift ? ",needs Shift" : ""}${resting ? ",resting" : ""})`);
+  }
+  sameCell(a: readonly [number, number] | undefined, b: readonly [number, number] | undefined): boolean {
+    return a !== undefined && this.cell(a) === this.cell(b);
   }
   press(cell: readonly [number, number] | undefined): boolean {
     this.calls.push(`press(${this.cell(cell)})`);
@@ -314,13 +317,13 @@ describe("PointerRouter — links (#934)", () => {
     expect(links!.calls).toEqual(["pointer(3,5)"]);
   });
 
-  it("hovers nothing where the application would take the press, and does so again under Shift", () => {
+  it("says of a cell whose press the application would take that a link there needs Shift", () => {
     const { router, links } = rig(NORMAL, { links: true });
 
     router.hover(at(5, 3));
     router.hover(at(5, 3, { shiftKey: true }));
 
-    expect(links!.calls).toEqual(["pointer(none)", "pointer(3,5)"]);
+    expect(links!.calls).toEqual(["pointer(3,5,needs Shift)", "pointer(3,5)"]);
   });
 
   it("hovers nothing past the grid's last column or row", () => {
@@ -363,6 +366,93 @@ describe("PointerRouter — links (#934)", () => {
     expect(links!.calls).toEqual([]);
   });
 
+  it("ends the hover once a press the application takes is dragged off the hover's cell, after reporting the motion (#1130)", () => {
+    const { router, links, sent } = rig(BUTTON, { links: true });
+    router.hover(at(5, 3));
+    let reported: number | undefined;
+    const pointer = links!.pointer.bind(links!);
+    links!.pointer = (...a) => {
+      reported = sent.length;
+      pointer(...a);
+    };
+    links!.calls.length = 0;
+
+    router.down(at(5, 3, { buttons: 1 }));
+    router.move(at(5, 3, { buttons: 1, clientX: 57 }));
+    expect(links!.calls).toEqual([]);
+    router.move(at(6, 3, { buttons: 1 }));
+    router.refresh();
+    router.move(at(5, 3, { buttons: 1 }));
+    router.up(at(5, 3));
+    router.refresh();
+
+    expect(links!.calls).toEqual(["pointer(none)"]);
+    expect(reported).toBe(3);
+  });
+
+  it.each([
+    ["without Shift", {}],
+    ["with Shift", { shiftKey: true }],
+  ])("reports a buttonless motion before it hovers: the hook that calls may throw, %s (#1130)", (_name, over) => {
+    const { router, links, sent } = rig(ANY, { links: true });
+    links!.pointer = () => {
+      throw new Error("the consumer's hook");
+    };
+
+    expect(() => router.hover(at(5, 3, over))).toThrow("the consumer's hook");
+
+    expect(sent.map((e) => e.action)).toEqual(["motion"]);
+  });
+
+  it("ends the hover where a reported press's release never arrived and the pointer is elsewhere (#1130)", () => {
+    const { router, links } = rig(NORMAL, { links: true });
+    router.hover(at(5, 3));
+    router.down(at(5, 3, { buttons: 1 }));
+    links!.calls.length = 0;
+
+    router.move(at(6, 3));
+
+    expect(links!.calls).toEqual(["pointer(none)"]);
+    expect(router.active).toBe(false);
+  });
+
+  it("asks nothing for a frame during a local press: the hover stands on the pressed cell", () => {
+    const { router, links } = rig(0, { links: true });
+    router.hover(at(5, 3));
+    router.down(at(5, 3, { buttons: 1 }));
+
+    router.refresh();
+
+    expect(links!.calls).toEqual(["pointer(3,5)", "press(3,5)"]);
+  });
+
+  it("keeps a hover reached with Shift held when the application stops tracking under a press it took (#1130)", () => {
+    const { router, links, state } = rig(NORMAL, { links: true });
+    router.hover(at(5, 3, { shiftKey: true }));
+    router.down(at(5, 3, { buttons: 1 }));
+
+    state.mask = 0;
+    router.refresh();
+
+    expect(links!.calls).toEqual(["pointer(3,5)"]);
+  });
+
+  it("takes back a hover that needs Shift when the application stops tracking under a held press (#1130)", () => {
+    const { router, links, state } = rig(NORMAL, { links: true });
+    router.hover(at(5, 3));
+    router.down(at(5, 3, { buttons: 1 }));
+    links!.calls.length = 0;
+
+    router.refresh();
+    expect(links!.calls).toEqual([]);
+    state.mask = 0;
+    router.refresh();
+    router.up(at(5, 3));
+    router.refresh();
+
+    expect(links!.calls).toEqual(["pointer(none)", "pointer(3,5,resting)"]);
+  });
+
   it("a double click's second release names no cell, so it cannot open the link again", () => {
     const { router, links } = rig(0, { links: true });
 
@@ -386,7 +476,7 @@ describe("PointerRouter — links (#934)", () => {
       mask: () => 0,
       getGeometry: () => GEOM,
       send: () => {},
-      links: { pointer: (_c, e) => seen.push(e?.ctrlKey), press: () => false, drag: () => false, release: () => {} },
+      links: { pointer: (_c, e) => seen.push(e?.ctrlKey), sameCell: () => true, press: () => false, drag: () => false, release: () => {} },
       setTicking: () => {},
     });
 
@@ -423,7 +513,7 @@ describe("PointerRouter — links (#934)", () => {
     state.mask = NORMAL; // the application starts tracking presses under a resting pointer
     router.refresh();
 
-    expect(links!.calls).toEqual(["pointer(3,5)", "pointer(none)"]);
+    expect(links!.calls).toEqual(["pointer(3,5)", "pointer(3,5,needs Shift,resting)"]);
   });
 
   it("has no question to repeat before a hover, or after the pointer left", () => {
