@@ -2,84 +2,8 @@ import { describe, expect, it } from "vitest";
 import type { MouseEventLike } from "../src/input";
 import { hoverSpans, LinkTracker } from "../src/link-tracker";
 import type { Link, LinkOptions, LinkPort, LogicalLine } from "../src/links";
-import type { DecodedFrame, FlagBits } from "../src/types";
-
-const F: FlagBits = {
-  bold: 0x01,
-  italic: 0x02,
-  underline: 0x04,
-  strikethrough: 0x08,
-  wide_char_spacer: 0x100,
-  inverse: 0x200,
-  dim: 0x400,
-  hidden: 0x800,
-  blink: 0x10,
-  wide_char: 0x1000,
-  wrapline: 0x2000,
-};
-
-const COLS = 20;
-const ROWS = 3;
-
-/** One row of a {@link frame}: `text` from column 0, padded to the width. A wide char takes two
- * columns (its spacer is written as codepoint 0); `wraps` sets the row's soft-wrap flag. */
-interface Row {
-  text: string;
-  link?: number;
-  wraps?: boolean;
-}
-
-const WIDE = new Set(["한"]);
-
-/** A frame writing each listed row whole, with an optional scroll op applied before it. */
-function frame(
-  kind: number,
-  rows: Record<number, Row>,
-  linkTable: string[] = [],
-  scroll?: { top: number; bottom: number; count: number },
-): DecodedFrame {
-  const codepoints: number[] = [];
-  const flags: number[] = [];
-  const link: number[] = [];
-  const spans: number[] = [];
-  for (const [line, r] of Object.entries(rows)) {
-    spans.push(Number(line), 0, COLS - 1, codepoints.length, COLS);
-    const start = codepoints.length;
-    for (const c of r.text) {
-      const l = c === " " ? 0 : (r.link ?? 0);
-      codepoints.push(c.codePointAt(0)!);
-      flags.push(WIDE.has(c) ? F.wide_char : 0);
-      link.push(l);
-      if (WIDE.has(c)) {
-        codepoints.push(0);
-        flags.push(F.wide_char_spacer);
-        link.push(l);
-      }
-    }
-    while (codepoints.length - start < COLS) {
-      codepoints.push(0x20);
-      flags.push(0);
-      link.push(0);
-    }
-    if (r.wraps) flags[start + COLS - 1]! |= F.wrapline;
-  }
-  const n = codepoints.length;
-  return {
-    cols: COLS,
-    rows: ROWS,
-    kind,
-    codepoints,
-    fg: new Array(n).fill(0),
-    bg: new Array(n).fill(0),
-    flags,
-    extra: new Array(n).fill(0),
-    spans,
-    sideTable: [],
-    link,
-    linkTable,
-    ...(scroll ? { hasScroll: true, scrollTop: scroll.top, scrollBottom: scroll.bottom, scrollCount: scroll.count } : {}),
-  } as DecodedFrame;
-}
+import type { DecodedFrame } from "../src/types";
+import { COLS, F, frame, ROWS, WIDE } from "./fixtures/link-frame";
 
 /** The logical line core would report for `texts` written from column 0 of `row` on, one row each,
  * each but the last soft-wrapped into the next — spacers skipped, as core skips them. */
@@ -120,7 +44,7 @@ class HeldPort implements LinkPort {
 const ev = (over: Partial<MouseEventLike> = {}): MouseEventLike =>
   ({ clientX: 0, clientY: 0, button: 0, buttons: 0, shiftKey: false, ctrlKey: false, altKey: false, metaKey: false, ...over }) as MouseEventLike;
 
-function tracker(options: Partial<LinkOptions> = {}) {
+function tracker(options: Partial<LinkOptions> = {}, inFrame: () => boolean = () => false) {
   const hovers: Array<Link | "leave"> = [];
   const opened: Array<[string, MouseEventLike]> = [];
   const t = new LinkTracker({
@@ -128,6 +52,7 @@ function tracker(options: Partial<LinkOptions> = {}) {
     options: { onActivate: (uri, e) => opened.push([uri, e]), ...options },
     onHover: (l) => hovers.push(l),
     onLeave: () => hovers.push("leave"),
+    inFrame,
   });
   return { t, hovers, opened };
 }
@@ -564,5 +489,157 @@ describe("LinkTracker — a pointer cell outside the mirror (#934 reopen)", () =
     }).not.toThrow();
 
     expect(opened).toEqual([]);
+  });
+});
+
+describe("LinkTracker — telling the consumer which link is hovered (#1129)", () => {
+  /** A tracker whose consumer records what it is told, as `[uri, event]` or `"leave"`. */
+  function listening(options: Partial<LinkOptions> = {}) {
+    const told: Array<[string, MouseEventLike] | "leave"> = [];
+    const { t } = tracker({
+      onHover: (uri, e) => told.push([uri, e]),
+      onLeave: () => told.push("leave"),
+      ...options,
+    });
+    return { t, told };
+  }
+  const docs = () => frame(0, { 0: { text: "docs", link: 1 } }, ["http://a.io"]);
+
+  it("hands over the link's URI with the motion that reached it, once while it stays there", () => {
+    const { t, told } = listening();
+    t.applyFrame(docs());
+    const first = ev({ clientX: 1 });
+
+    t.pointer([0, 1], first);
+    t.pointer([0, 2], ev({ clientX: 2 }));
+
+    expect(told).toEqual([["http://a.io", first]]);
+  });
+
+  it("a URL found under a resting pointer is handed over with the last motion", async () => {
+    const port = new HeldPort();
+    const { t, told } = listening({ port });
+    t.applyFrame(frame(0, { 0: { text: "see http://b.io" } }));
+    const last = ev({ clientX: 2 });
+    t.pointer([0, 5], ev({ clientX: 1 }));
+    t.pointer([0, 6], last);
+    expect(told).toEqual([]);
+
+    await port.answer(lineOf(0, "see http://b.io"));
+
+    expect(told).toEqual([["http://b.io", last]]);
+  });
+
+  it("says the hover ended when the pointer is over no cell, once", () => {
+    const { t, told } = listening();
+    t.applyFrame(docs());
+    t.pointer([0, 1], ev());
+
+    t.pointer(undefined);
+    t.pointer(undefined);
+
+    expect(told.slice(1)).toEqual(["leave"]);
+  });
+
+  it("says the hover ended when a frame removes the link under a resting pointer", () => {
+    const { t, told } = listening();
+    t.applyFrame(docs());
+    t.pointer([0, 1], ev());
+
+    t.applyFrame(frame(1, { 0: { text: "gone" } }));
+
+    expect(told.slice(1)).toEqual(["leave"]);
+  });
+
+  it("says the hover ended when the consumer's gate answers no", () => {
+    const { t, told } = listening({ activates: (e) => e.ctrlKey });
+    t.applyFrame(docs());
+    t.pointer([0, 1], ev({ ctrlKey: true }));
+
+    t.pointer([0, 1], ev());
+
+    expect(told.slice(1)).toEqual(["leave"]);
+  });
+
+  it("says the hover ended when the widget is disposed on a link, and nothing when it is not", () => {
+    const on = listening();
+    on.t.applyFrame(docs());
+    on.t.pointer([0, 1], ev());
+    const off = listening();
+    off.t.applyFrame(docs());
+
+    on.t.dispose();
+    off.t.dispose();
+
+    expect(on.told.slice(1)).toEqual(["leave"]);
+    expect(off.told).toEqual([]);
+  });
+
+  it("ends one link before the next begins", () => {
+    const { t, told } = listening();
+    t.applyFrame(frame(0, { 0: { text: "docs", link: 1 }, 1: { text: "site", link: 2 } }, ["http://a.io", "http://b.io"]));
+    const second = ev({ clientX: 2 });
+
+    t.pointer([0, 1], ev());
+    t.pointer([1, 1], second);
+
+    expect(told.slice(1)).toEqual(["leave", ["http://b.io", second]]);
+  });
+
+  it("during a frame waits for `announce`, and tells only what the frame left standing", () => {
+    const told: string[] = [];
+    let inFrame = false;
+    const { t } = tracker({ onHover: (uri) => told.push(uri), onLeave: () => told.push("leave") }, () => inFrame);
+    t.applyFrame(frame(0, {}));
+    t.pointer([0, 1], ev());
+
+    // A frame that draws a link under the pointer and hands presses to the application.
+    inFrame = true;
+    t.applyFrame(frame(1, { 0: { text: "docs", link: 1 } }, ["http://a.io"]));
+    t.pointer(undefined);
+    inFrame = false;
+    t.announce();
+    expect(told).toEqual([]);
+
+    inFrame = true;
+    t.pointer([0, 1], ev());
+    expect(told).toEqual([]);
+    inFrame = false;
+    t.announce();
+    expect(told).toEqual(["http://a.io"]);
+  });
+
+  it("a hook that disposes the widget hears the end of that hover and no more", () => {
+    const told: string[] = [];
+    const { t } = tracker({
+      onHover: (uri) => {
+        told.push(uri);
+        t.dispose();
+      },
+      onLeave: () => told.push("leave"),
+    });
+    t.applyFrame(docs());
+
+    t.pointer([0, 1], ev());
+    t.pointer([0, 9], ev());
+
+    expect(told).toEqual(["http://a.io", "leave"]);
+  });
+
+  it("disposing from the end of one hover does not begin the next", () => {
+    const told: string[] = [];
+    const { t } = tracker({
+      onHover: (uri) => told.push(uri),
+      onLeave: () => {
+        told.push("leave");
+        t.dispose();
+      },
+    });
+    t.applyFrame(frame(0, { 0: { text: "docs", link: 1 }, 1: { text: "site", link: 2 } }, ["http://a.io", "http://b.io"]));
+
+    t.pointer([0, 1], ev());
+    t.pointer([1, 1], ev());
+
+    expect(told).toEqual(["http://a.io", "leave"]);
   });
 });

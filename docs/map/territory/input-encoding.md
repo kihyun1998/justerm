@@ -352,8 +352,9 @@ where a wrong byte is invisible until an application misbehaves.
   changes when the viewport moves, and a key the IME swallows produces no intent yet still snaps.
 - [widget lifecycle](widget-lifecycle.md) — the IME gate and the anchor/preedit writers share
   `CompositionController`'s `composing` / `active` predicates; a change to either moves the other.
-- [hyperlinks](hyperlinks.md) — `PointerRouter` hands a local primary press to the link tracker too;
-  a change to the routing predicate changes which presses can open a link.
+- [hyperlinks](hyperlinks.md) — `PointerRouter` hands a local primary press to the link tracker first,
+  and holds a Shift press on a live link back from the selection until the pointer leaves the cell
+  (#1129); a change to the routing predicate changes which presses can open a link.
 
 ## Known holes / open
 

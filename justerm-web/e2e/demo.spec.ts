@@ -4165,6 +4165,60 @@ test.describe("links (#934)", () => {
 
     await expect.poll(async () => (await probe(page)).cursor).toBe("text");
     expect((await probe(page)).hover).toEqual([]);
+    expect((await probe(page)).told).toEqual([OSC8, null]);
     await appMouse(page, "OFF");
+  });
+
+  test("the page is told which link is hovered and when the hover ends (#1129)", async ({ page }) => {
+    await still(page);
+    const osc8 = await cell(page, 1, 14);
+    const off = await cell(page, 1, 5);
+    const at = await urlCell(page);
+    const url = await cell(page, at.row, at.col + 10);
+
+    await page.mouse.move(osc8.x, osc8.y);
+    await page.mouse.move(off.x, off.y);
+    await page.mouse.move(url.x, url.y);
+    await expect.poll(async () => (await probe(page)).told).toEqual([OSC8, null, URL]);
+
+    // Off the element altogether, then back on a link the widget is disposed under.
+    await page.evaluate(() => document.querySelector("#term")!.parentElement!.dispatchEvent(new MouseEvent("mouseleave")));
+    await expect.poll(async () => (await probe(page)).told).toEqual([OSC8, null, URL, null]);
+    await page.mouse.move(osc8.x, osc8.y);
+    await expect.poll(async () => (await probe(page)).told.at(-1)).toBe(OSC8);
+    await page.evaluate(() => window.__endWidget!());
+
+    expect((await probe(page)).told).toEqual([OSC8, null, URL, null, OSC8, null]);
+  });
+
+  test("Shift with a click on a link opens it and leaves the selection, and a Shift drag from it selects (#1129)", async ({
+    page,
+  }) => {
+    await still(page);
+    const selection = () => page.evaluate(() => window.__selectionProbe!());
+    const from = await cell(page, 6, 1);
+    const to = await cell(page, 6, 9);
+    const on = await cell(page, 2, 14);
+    const beside = await cell(page, 2, 16);
+    await page.mouse.move(from.x, from.y);
+    await page.mouse.down();
+    await page.mouse.move(to.x, to.y, { steps: 4 });
+    await page.mouse.up();
+    await expect.poll(async () => (await selection()).primary).not.toBe("");
+    const selected = await selection();
+
+    await page.keyboard.down("Shift");
+    await page.mouse.click(on.x, on.y);
+    await expect.poll(async () => (await probe(page)).opens).toEqual([OSC8]);
+    await page.waitForTimeout(200);
+    expect(await selection()).toEqual(selected);
+
+    await page.mouse.move(on.x, on.y);
+    await page.mouse.down();
+    await page.mouse.move(beside.x, beside.y, { steps: 4 });
+    await page.mouse.up();
+    await page.keyboard.up("Shift");
+    await expect.poll(async () => (await selection()).primary).not.toBe(selected.primary);
+    expect((await probe(page)).opens).toEqual([OSC8]);
   });
 });

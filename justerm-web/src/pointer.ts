@@ -20,7 +20,13 @@ export interface PointerEventLike extends MouseEventLike {
   detail: number;
 }
 
-/** The local half of a press — the shape {@link import("./selection").SelectionController} has. */
+/**
+ * The local half of a press — the shape {@link import("./selection").SelectionController} has.
+ *
+ * With `TerminalOptions.links` wired, a Shift press on a link a click would open is held back: it
+ * arrives here once the pointer leaves the pressed cell, just before that motion, and never when it is
+ * released on the cell it pressed. No {@link LocalPointer.tick} comes while it is held.
+ */
 export interface LocalPointer {
   /** `forced`: the press is local only because Shift overrode an application that tracks presses. */
   mouseDown(ev: MouseEventLike, detail: number, forced?: boolean): void;
@@ -38,10 +44,11 @@ export interface LinkPointer {
   /** A buttonless pointer is over `cell`; `undefined` also when a press there would not stay local.
    * `ev` is the motion, for its modifiers. */
   pointer(cell: readonly [number, number] | undefined, ev?: MouseEventLike): void;
-  /** A single primary press that stays local; `undefined` for one that can press no link. */
-  press(cell: readonly [number, number] | undefined, ev: MouseEventLike): void;
-  /** That press's pointer moved to `cell`. */
-  drag(cell: readonly [number, number] | undefined): void;
+  /** A single primary press that stays local; `undefined` for one that can press no link. Returns
+   * whether it pressed one that its release on the same cell would open. */
+  press(cell: readonly [number, number] | undefined, ev: MouseEventLike): boolean;
+  /** That press's pointer moved to `cell`. Returns whether it has stayed on the pressed cell. */
+  drag(cell: readonly [number, number] | undefined): boolean;
   /** The release of a local primary press. */
   release(cell: readonly [number, number] | undefined, ev: MouseEventLike): void;
 }
@@ -54,6 +61,11 @@ function cellAt(ev: MouseEventLike, geom: CellGeometry | undefined): readonly [n
   const row = Math.floor((ev.clientY - geom.originY) / geom.cellHeight);
   if (!(col >= 0 && col < geom.cols && row >= 0 && row < geom.rows)) return undefined;
   return [row, col];
+}
+
+interface LocalPress {
+  ev: PointerEventLike;
+  forced: boolean;
 }
 
 /** What a {@link PointerRouter} reads and drives. */
@@ -79,15 +91,17 @@ export interface PointerRouterDeps {
  * application reports its drag (DRAG bit) and release (UP bit) and ends when no button is held — at
  * its release, or at a buttonless move or a lone press when that release never arrived; an X10
  * application (DOWN only) gets the press alone. A primary-button press that stays local hands its
- * motion and release to the local handler and ticks it meanwhile. Bare motion with no gesture and no
- * button held is reported under the MOVE bit. Nothing is reported without a measured box, nor for a
- * press or release of a button the intent cannot name.
+ * motion and release to the local handler and ticks it meanwhile, save a press {@link LocalPointer}
+ * says is held back. Bare motion with no gesture and no button held is reported under the MOVE bit.
+ * Nothing is reported without a measured box, nor for a press or release of a button the intent cannot
+ * name.
  *
  * Pure: the widget binds the DOM listeners — {@link down} and {@link hover} on its element,
  * {@link move} and {@link up} on `window` while {@link active} — and owns the timer.
  */
 export class PointerRouter {
   private gesture: "none" | "app" | "local" = "none";
+  private held: LocalPress | undefined;
   /** The last buttonless motion over the element, until the pointer leaves it. */
   private lastHover: MouseEventLike | undefined;
 
@@ -109,23 +123,50 @@ export class PointerRouter {
     }
     const { local, links } = this.deps;
     if (!local && !links) return false;
-    local?.mouseDown(ev, ev.detail, (this.deps.mask() & MouseEvents.Down) !== 0);
-    if (ev.button === 0) {
-      // A double click's second press is a word selection, so it presses no link.
-      links?.press(ev.detail === 1 ? cellAt(ev, this.deps.getGeometry()) : undefined, ev);
-      if (this.gesture === "none") {
-        this.gesture = "local";
-        if (local) this.deps.setTicking(true);
-      }
+    const press = { ev, forced: (this.deps.mask() & MouseEvents.Down) !== 0 };
+    if (ev.button !== 0) {
+      local?.mouseDown(ev, ev.detail, press.forced);
+      return true;
     }
+    // A double click's second press is a word selection, so it presses no link.
+    const onLink = links?.press(ev.detail === 1 ? cellAt(ev, this.deps.getGeometry()) : undefined, ev) ?? false;
+    const hold = onLink && ev.shiftKey;
+    if (hold && this.gesture === "local" && !this.held) this.endLocal(ev);
+    this.gesture = "local";
+    this.held = hold ? press : undefined;
+    if (!hold) this.beginLocal(press);
+    return true;
+  }
+
+  private beginLocal({ ev, forced }: LocalPress): void {
+    const { local } = this.deps;
+    if (!local) return;
+    local.mouseDown(ev, ev.detail, forced);
+    this.deps.setTicking(true);
+  }
+
+  private endLocal(ev: MouseEventLike): void {
+    const { local } = this.deps;
+    if (!local) return;
+    this.deps.setTicking(false);
+    local.mouseUp(ev);
+  }
+
+  private followPress(ev: MouseEventLike): boolean {
+    const geom = this.deps.getGeometry();
+    const onCell = this.deps.links?.drag(cellAt(ev, geom)) ?? false;
+    const press = this.held;
+    if (!press) return true;
+    if (onCell || !geom) return false;
+    this.held = undefined;
+    this.beginLocal(press);
     return true;
   }
 
   /** Motion during a gesture. */
   move(ev: MouseEventLike): void {
     if (this.gesture === "local") {
-      this.deps.local?.mouseMove(ev);
-      this.deps.links?.drag(cellAt(ev, this.deps.getGeometry()));
+      if (this.followPress(ev)) this.deps.local?.mouseMove(ev);
       return;
     }
     if (this.gesture !== "app") return;
@@ -166,8 +207,8 @@ export class PointerRouter {
   up(ev: MouseEventLike): void {
     if (this.gesture === "local") {
       this.gesture = "none";
-      if (this.deps.local) this.deps.setTicking(false);
-      this.deps.local?.mouseUp(ev);
+      if (!this.held || this.followPress(ev)) this.endLocal(ev);
+      this.held = undefined;
       this.deps.links?.release(cellAt(ev, this.deps.getGeometry()), ev);
       return;
     }

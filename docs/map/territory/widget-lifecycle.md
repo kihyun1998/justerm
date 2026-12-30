@@ -38,9 +38,10 @@ decides them.
 **What the widget is handed, the widget ends** (#606). `Terminal` receives exactly three things
 (`source`, `renderer`, `options`). `Terminal.dispose()` unsubscribes both `FrameSource` channels,
 ends the `ClipboardController` (an in-flight OSC 52 read outlives the event subscription), runs every
-DOM detacher, disposes the `LinkTracker`, restores the element's inline `cursor`, removes the hidden
-textarea, and calls the renderer's optional `dispose?()` **last**, after the widget has stopped feeding
-it. Derived rather than invented: xterm.js disposes each consumer-constructed addon from
+DOM detacher, restores the element's inline `cursor`, removes the hidden textarea, and calls the
+renderer's optional `dispose?()` after the widget has stopped feeding it. The `LinkTracker` goes
+**last**: it may call the consumer's `onLeave` (#1129), and a hook that throws then has nothing left to
+skip. Derived rather than invented: xterm.js disposes each consumer-constructed addon from
 `Terminal.dispose()`, and this package's other injected port already worked this way through the
 `Unsubscribe` it returns ([reference](#reference-behaviour)). The port requires `dispose` to be
 idempotent, and the one consumer exercises that: PenTerm pushes `renderer.dispose()` and then

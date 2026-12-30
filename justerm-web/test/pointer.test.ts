@@ -1,28 +1,11 @@
 import { describe, expect, it } from "vitest";
 import { PointerRouter, type LinkPointer, type LocalPointer, type PointerEventLike } from "../src/pointer";
 import { MouseEvents, type CellGeometry, type MouseEvent } from "../src/input";
-
-// 10×20 px cells at the origin — pixel (col*10+2, row*20+5) is inside cell (col, row).
-const GEOM: CellGeometry = { originX: 0, originY: 0, cellWidth: 10, cellHeight: 20, cols: 80, rows: 24 };
+import { at, GEOM, shift } from "./fixtures/pointer-event";
 
 const NORMAL = MouseEvents.Down | MouseEvents.Up | MouseEvents.Wheel; // ?1000
 const BUTTON = NORMAL | MouseEvents.Drag; // ?1002
 const ANY = BUTTON | MouseEvents.Move; // ?1003
-
-function at(col: number, row: number, over: Partial<PointerEventLike> = {}): PointerEventLike {
-  return {
-    clientX: col * 10 + 2,
-    clientY: row * 20 + 5,
-    button: 0,
-    buttons: 0,
-    detail: 1,
-    shiftKey: false,
-    altKey: false,
-    ctrlKey: false,
-    metaKey: false,
-    ...over,
-  };
-}
 
 /** A recording local handler with the shape `SelectionController` already has. */
 class RecordingLocal implements LocalPointer {
@@ -44,15 +27,22 @@ class RecordingLocal implements LocalPointer {
 /** A recording link handler with the shape `LinkTracker` has. */
 class RecordingLinks implements LinkPointer {
   readonly calls: string[] = [];
+  /** The cell of a live link, as `row,col`; a press on any other cell presses none. */
+  link: string | undefined;
+  private pressed: string | undefined;
   private cell = (c: readonly [number, number] | undefined) => (c ? `${c[0]},${c[1]}` : "none");
   pointer(cell: readonly [number, number] | undefined): void {
     this.calls.push(`pointer(${this.cell(cell)})`);
   }
-  press(cell: readonly [number, number] | undefined): void {
+  press(cell: readonly [number, number] | undefined): boolean {
     this.calls.push(`press(${this.cell(cell)})`);
+    this.pressed = this.cell(cell);
+    return this.link !== undefined && this.pressed === this.link;
   }
-  drag(cell: readonly [number, number] | undefined): void {
+  drag(cell: readonly [number, number] | undefined): boolean {
     this.calls.push(`drag(${this.cell(cell)})`);
+    if (this.cell(cell) !== this.pressed) this.pressed = undefined;
+    return this.pressed !== undefined;
   }
   release(cell: readonly [number, number] | undefined): void {
     this.calls.push(`release(${this.cell(cell)})`);
@@ -360,7 +350,7 @@ describe("PointerRouter — links (#934)", () => {
       mask: () => 0,
       getGeometry: () => GEOM,
       send: () => {},
-      links: { pointer: (_c, e) => seen.push(e?.ctrlKey), press: () => {}, drag: () => {}, release: () => {} },
+      links: { pointer: (_c, e) => seen.push(e?.ctrlKey), press: () => false, drag: () => false, release: () => {} },
       setTicking: () => {},
     });
 
@@ -405,6 +395,156 @@ describe("PointerRouter — links (#934)", () => {
     router.leave();
 
     expect(links!.calls).toEqual(["pointer(none)"]);
+  });
+});
+
+describe("PointerRouter — a Shift press on a live link (#1129)", () => {
+  /** A rig with a live link at column 5 of row 3. */
+  function linked(mask = 0, opts: Parameters<typeof rig>[1] = {}) {
+    const r = rig(mask, { ...opts, links: true });
+    r.links!.link = "3,5";
+    return r;
+  }
+
+  it("is acted on and followed, and the local handler hears nothing of its click", () => {
+    const { router, local, links, ticking } = linked();
+
+    expect(router.down(shift(5, 3))).toBe(true);
+    expect(router.active).toBe(true);
+    router.move(shift(5, 3));
+    router.up(shift(5, 3, { buttons: 0 }));
+
+    expect(router.active).toBe(false);
+    expect(local!.calls).toEqual([]);
+    expect(ticking.includes(true)).toBe(false);
+    expect(links!.calls.at(-1)).toBe("release(3,5)");
+  });
+
+  it("reaches the local handler, then ticks, when the pointer leaves the pressed cell", () => {
+    const { router, local, ticking } = linked();
+
+    router.down(shift(5, 3));
+    router.move(shift(5, 3));
+    expect(ticking).toEqual([]);
+    router.move(shift(6, 3));
+    router.move(shift(7, 3));
+    router.up(shift(7, 3, { buttons: 0 }));
+
+    expect(local!.calls).toEqual(["down(0,1,plain)", "move", "move", "up"]);
+    expect(ticking).toEqual([true, false]);
+  });
+
+  it("is handed over as the event and the force it was pressed with", () => {
+    const { router, local, state } = linked(NORMAL);
+    const seen: PointerEventLike[] = [];
+    const down = local!.mouseDown.bind(local!);
+    local!.mouseDown = (ev, detail, forced) => {
+      seen.push(ev);
+      down(ev, detail, forced);
+    };
+    const press = shift(5, 3);
+
+    router.down(press);
+    state.mask = 0; // the application stops tracking under a held button
+    router.move(shift(6, 3));
+
+    expect(seen).toEqual([press]);
+    expect(local!.calls).toEqual(["down(0,1,forced)", "move"]);
+  });
+
+  it("released on another cell with no motion between is a press and a release to the local handler", () => {
+    const { router, local, ticking } = linked();
+
+    router.down(shift(5, 3));
+    router.up(shift(6, 3, { buttons: 0 }));
+
+    expect(local!.calls).toEqual(["down(0,1,plain)", "up"]);
+    expect(ticking.at(-1)).toBe(false);
+  });
+
+  it("waits while the box cannot be measured, and is handed over at the first move with one (#819)", () => {
+    let box: CellGeometry | undefined = GEOM;
+    const { router, local } = linked(0, { geom: () => box });
+
+    router.down(shift(5, 3));
+    box = undefined;
+    router.move(shift(6, 3));
+    expect(local!.calls).toEqual([]);
+    box = GEOM;
+    router.move(shift(6, 3));
+
+    expect(local!.calls).toEqual(["down(0,1,plain)", "move"]);
+  });
+
+  it("released while the box cannot be measured is nobody's (#819)", () => {
+    let box: CellGeometry | undefined = GEOM;
+    const { router, local, links } = linked(0, { geom: () => box });
+
+    router.down(shift(5, 3));
+    box = undefined;
+    router.up(shift(5, 3, { buttons: 0 }));
+
+    expect(local!.calls).toEqual([]);
+    expect(links!.calls.at(-1)).toBe("release(none)");
+  });
+
+  it("is forgotten when a later press shows its release never arrived", () => {
+    const { router, local } = linked();
+
+    router.down(shift(5, 3));
+    router.down(at(8, 3));
+    router.move(at(9, 3, { buttons: 1 }));
+
+    expect(local!.calls).toEqual(["down(0,1,plain)", "move"]);
+  });
+
+  it("ends an earlier local drag whose release never arrived, so no tick runs while it is held", () => {
+    const { router, local, ticking } = linked();
+
+    router.down(at(8, 3));
+    router.move(at(9, 3, { buttons: 1 }));
+    router.down(shift(5, 3));
+    expect(ticking).toEqual([true, false]);
+    expect(local!.calls).toEqual(["down(0,1,plain)", "move", "up"]);
+    router.up(shift(5, 3, { buttons: 0 }));
+
+    expect(ticking.at(-1)).toBe(false);
+    expect(local!.calls).toEqual(["down(0,1,plain)", "move", "up"]);
+  });
+
+  it("ends only a drag the local handler was given, and only for a press that is held", () => {
+    const heldTwice = linked();
+    const plainNext = linked();
+
+    heldTwice.router.down(shift(5, 3));
+    heldTwice.router.down(shift(5, 3));
+    plainNext.router.down(at(8, 3));
+    plainNext.router.down(at(9, 3));
+
+    expect(heldTwice.local!.calls).toEqual([]);
+    expect(plainNext.local!.calls).toEqual(["down(0,1,plain)", "down(0,1,plain)"]);
+  });
+
+  it("without Shift, or off the link, is the local handler's at once", () => {
+    const plain = linked();
+    const off = linked();
+
+    plain.router.down(at(5, 3));
+    off.router.down(shift(6, 3));
+
+    expect(plain.local!.calls).toEqual(["down(0,1,plain)"]);
+    expect(off.local!.calls).toEqual(["down(0,1,plain)"]);
+  });
+
+  it("is a link click like any other with no local handler", () => {
+    const { router, links, ticking } = linked(0, { local: false });
+
+    router.down(shift(5, 3));
+    router.move(shift(6, 3));
+    router.up(shift(6, 3, { buttons: 0 }));
+
+    expect(links!.calls).toEqual(["press(3,5)", "drag(3,6)", "release(3,6)"]);
+    expect(ticking).toEqual([]);
   });
 });
 

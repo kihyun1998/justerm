@@ -133,9 +133,12 @@ export interface TerminalOptions {
    *
    * A link is live where a press would stay local: over an application that tracks presses it is
    * inert unless Shift is held, the same rule the selection follows. It opens on a single primary
-   * click whose press and release land on it. Hovering one sets the pointer cursor on
+   * click whose press and release land on one cell of it. Hovering one sets the pointer cursor on
    * {@link element} — a descendant with its own `cursor` style hides it — and underlines it through
-   * the renderer's `setLinkHover`.
+   * the renderer's `setLinkHover`; {@link import("./links").LinkOptions.onHover} tells you which.
+   *
+   * A click with Shift held opens the link and leaves the selection as it was, so you can give it a
+   * meaning of its own in `onActivate`. A drag that starts on a link selects, with Shift or without.
    *
    * Needs {@link element} and a renderer that exposes `cellFlags`; without either, links are inert.
    */
@@ -364,6 +367,7 @@ export class Terminal {
         options: this.options.links,
         onHover: (link) => this.showLink(link, element),
         onLeave: () => this.hideLink(element),
+        inFrame: () => this.applyingFrame,
       });
     }
     this.unsubscribe = this.source.subscribe((frame) => {
@@ -381,6 +385,7 @@ export class Terminal {
       this.renderer.render();
       this.positionTextarea(frame);
       this.repaintPreedit();
+      this.links?.announce();
     });
     if (this.options?.element) this.attach(this.options);
     // Consumer events — independent of the DOM group; wire whenever the source has an event
@@ -830,8 +835,9 @@ export class Terminal {
 
   /**
    * **End of life** for this widget: stop consuming frames, detach DOM listeners, and dispose the
-   * renderer it was handed — last, after the widget has stopped feeding it. Safe to call more than
-   * once; the renderer is disposed exactly once. After this the widget cannot be mounted again —
+   * renderer it was handed, after the widget has stopped feeding it. A link hovered at that moment then
+   * gets its {@link import("./links").LinkOptions.onLeave}, last. Safe to call more than once; the
+   * renderer is disposed exactly once. After this the widget cannot be mounted again —
    * see {@link Terminal.mount} and
    * [`docs/map/territory/widget-lifecycle.md`](https://github.com/kihyun1998/justerm/blob/master/docs/map/territory/widget-lifecycle.md).
    */
@@ -848,7 +854,7 @@ export class Terminal {
     this.clipboardController = undefined;
     for (const off of this.detach) off();
     this.detach = [];
-    this.links?.dispose();
+    const links = this.links;
     this.links = undefined;
     this.router = undefined;
     const element = this.options?.element;
@@ -859,6 +865,7 @@ export class Terminal {
     this.composition = undefined;
     // Optional on the port: a renderer with nothing of its own to stop omits it.
     this.renderer.dispose?.();
+    links?.dispose();
   }
 }
 

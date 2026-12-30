@@ -11,6 +11,7 @@ export interface LinkTrackerDeps {
   onHover(link: Link): void;
   /** The pointer is over no link any more. */
   onLeave(): void;
+  inFrame(): boolean;
 }
 
 /** A port answer, held with the row it was asked for. */
@@ -67,13 +68,22 @@ export class LinkTracker {
   private stale = true;
   /** The event of the release being handled, for `onActivate`. */
   private releaseEv: MouseEventLike | undefined;
+  private hoverEv: MouseEventLike | undefined;
+  private hovered: Link | undefined;
+  private told: Link | undefined;
   private disposed = false;
 
   constructor(private readonly deps: LinkTrackerDeps) {
     this.regex = deps.options.regex ?? URL_REGEX;
     this.controller = new LinkController({
-      onHover: (link) => deps.onHover(link),
-      onLeave: () => deps.onLeave(),
+      onHover: (link) => {
+        this.hovered = link;
+        deps.onHover(link);
+      },
+      onLeave: () => {
+        this.hovered = undefined;
+        deps.onLeave();
+      },
       onActivate: (uri) => {
         if (this.releaseEv) deps.options.onActivate(uri, this.releaseEv);
       },
@@ -101,6 +111,7 @@ export class LinkTracker {
       this.check();
       this.refresh();
     }
+    this.announce();
   }
 
   /** The pointer is over viewport cell `cell`, or over no cell whose press would act locally.
@@ -110,33 +121,41 @@ export class LinkTracker {
     this.cell = cell && !gated ? this.lead(cell) : undefined;
     if (!this.cell) {
       this.controller.pointerLeave();
+      this.announce();
       return;
     }
+    this.hoverEv = ev;
     this.check();
     if (this.stale) this.refresh();
     this.controller.pointerMove(this.cell[0], this.cell[1]);
     this.moved = true;
     this.ask();
+    this.announce();
   }
 
-  /** A primary press that stays local, at `cell`. */
-  press(cell: readonly [number, number] | undefined, ev: MouseEventLike): void {
+  announce(): void {
+    if (!this.deps.inFrame()) this.tell();
+  }
+
+  /** A primary press that stays local, at `cell`. Returns whether it pressed a link. */
+  press(cell: readonly [number, number] | undefined, ev: MouseEventLike): boolean {
     this.check();
     if (this.stale) this.refresh();
     const counts = cell && (this.deps.options.activates?.(ev) ?? true);
     this.pressed = cell && counts ? this.lead(cell) : undefined;
     // A press off the grid or refused by the gate still ends the previous one.
-    if (this.pressed) this.controller.press(this.pressed[0], this.pressed[1]);
-    else this.controller.press(-1, -1);
+    return this.pressed ? this.controller.press(this.pressed[0], this.pressed[1]) : this.controller.press(-1, -1);
   }
 
-  /** The press's pointer moved to `cell`. Leaving the pressed cell makes the gesture a selection. */
-  drag(cell: readonly [number, number] | undefined): void {
-    if (!this.pressed) return;
+  /** The press's pointer moved to `cell`. Leaving the pressed cell makes the gesture a selection.
+   * Returns whether it has stayed on that cell. */
+  drag(cell: readonly [number, number] | undefined): boolean {
+    if (!this.pressed) return false;
     const at = cell && this.lead(cell);
-    if (at && at[0] === this.pressed[0] && at[1] === this.pressed[1]) return;
+    if (at && at[0] === this.pressed[0] && at[1] === this.pressed[1]) return true;
     this.pressed = undefined;
     this.controller.press(-1, -1);
+    return false;
   }
 
   /** The release of that press, at `cell`. */
@@ -154,9 +173,22 @@ export class LinkTracker {
     }
   }
 
-  /** Stop: an answer that lands later is dropped. */
+  /** Stop: an answer that lands later is dropped, and the consumer hears that its hover ended. */
   dispose(): void {
     this.disposed = true;
+    this.hovered = undefined;
+    this.tell();
+  }
+
+  private tell(): void {
+    if (this.told && this.told !== this.hovered) {
+      this.told = undefined;
+      this.deps.options.onLeave?.();
+    }
+    const link = this.hovered;
+    if (!link || this.told || !this.hoverEv) return;
+    this.told = link;
+    this.deps.options.onHover?.(link.uri, this.hoverEv);
   }
 
   /** The lead cell of a wide pair for its trailing half; any other cell as is; a cell outside the
@@ -218,6 +250,7 @@ export class LinkTracker {
         if (this.cell) this.refresh(); // re-resolves the hover at the pointer
       }
       this.ask();
+      this.announce();
     };
     let answer: Promise<LogicalLine | undefined>;
     try {

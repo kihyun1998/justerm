@@ -1295,6 +1295,7 @@ window.__selectionProbe = () => ({ changes: selectionChanges, primary: primaryBu
 // renderer to underline (recorded here, since the published renderer may predate the binding).
 const linkOpens: string[] = [];
 let linkHover: number[] | null = null;
+const linkTold: Array<string | null> = [];
 const setLinkHover = renderer.setLinkHover.bind(renderer);
 renderer.setLinkHover = (spans) => {
   linkHover = [...spans];
@@ -1303,10 +1304,13 @@ renderer.setLinkHover = (spans) => {
 window.__linkProbe = () => ({
   opens: [...linkOpens],
   hover: linkHover,
+  told: [...linkTold],
   cursor: termContainer.style.cursor,
   geom: getGeometry() ?? null,
   rows: log.slice(viewTop(), viewTop() + ROWS),
 });
+
+window.__endWidget = () => term?.dispose();
 
 term = new Terminal(source, renderer, {
   element: termContainer,
@@ -1323,6 +1327,15 @@ term = new Terminal(source, renderer, {
       linkOpens.push(uri);
       console.log(`[link] open ${uri}`);
       if (!window.__keepLinksHome) window.open(uri, "_blank", "noopener,noreferrer");
+    },
+    // #1129: an OSC 8 link's text can hide its address, so the page shows it as a tooltip.
+    onHover: (uri) => {
+      linkTold.push(uri);
+      termContainer.title = uri;
+    },
+    onLeave: () => {
+      linkTold.push(null);
+      termContainer.title = "";
     },
     port: {
       lineAt: (row) => {
@@ -1799,12 +1812,16 @@ declare global {
     __linkProbe?: () => {
       opens: string[];
       hover: number[] | null;
+      /** What `onHover` / `onLeave` told the page, in order: a URI, or `null` for an end. */
+      told: Array<string | null>;
       cursor: string;
       geom: CellGeometry | null;
       rows: string[];
     };
     /** Stop (`false`) or restart (`true`) the 300 ms output timer — #934's links stand still under it. */
     __output?: (on: boolean) => void;
+    /** Dispose the page's widget, for what it owes the page at its end. */
+    __endWidget?: () => void;
     /** Set by the e2e so an activated link is recorded without opening a tab. */
     __keepLinksHome?: boolean;
     __contextLossProbe?: () => Promise<ContextLossProbe>;

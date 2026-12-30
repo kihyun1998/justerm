@@ -97,9 +97,12 @@ const term = new Terminal(source, renderer, {
   selection: new SelectionController(mySelectionPort, getGeometry),
   // Links ride the same pointer: OSC 8 links come from the frames, and plain-text URLs from the
   // logical line your backend answers for the hovered row (core `viewport_logical_lines`).
-  // Opening one is yours — the widget never opens anything.
+  // Opening one is yours — the widget never opens anything. So is a note on hover: the widget draws
+  // the underline and the pointer cursor, and tells you which link they are on.
   links: {
-    onActivate: (uri) => myShell.open(uri),
+    onActivate: (uri, ev) => (ev.shiftKey ? myApp.openInside(uri) : myShell.open(uri)),
+    onHover: (uri) => myNote.show(uri),
+    onLeave: () => myNote.hide(),
     port: { lineAt: (row) => myBackend.logicalLineAt(row) },
   },
   getGeometry,

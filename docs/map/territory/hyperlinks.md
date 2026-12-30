@@ -37,6 +37,16 @@ already-underlined cell shows hover by the cursor alone** (kept over ghostty's d
 Declined on #934: a core one-row logical-line entry point (see Known holes). The 10 MB URI cap was
 kept by the maintainer on 2026-10-08 (#1038).
 
+Two on #1129 (2026-12-30, the maintainer's), for a consumer that gives Shift+click on a link a meaning
+of its own and says on hover where the link opens:
+
+- **The consumer hears of a hover through two `LinkOptions` hooks**, `onHover(uri, ev)` and
+  `onLeave()`, which follow every way the widget ends one, disposal on a link included.
+- **A Shift press on a live link is the link's alone until the pointer leaves the pressed cell**, the
+  forced press over a tracking application included. None of xterm.js, alacritty or ghostty holds a
+  Shift press back from the selection, so this half has no prior art. Left alone: a click on a link
+  *without* Shift still begins a selection, and Shift pressed under a resting pointer announces nothing.
+
 Adjacent, not governing:
 
 - [ADR-0017 — mechanism vs policy](../../adr/0017-core-consumer-boundary-mechanism-vs-policy.md) —
@@ -128,7 +138,24 @@ the widget half from #934's derivations.
   Linkifier activates under mouse tracking too: a press the application takes never opens a link.
 - **A click is press and release on the same cell of one link.** Leaving the pressed cell makes the
   gesture a selection, so dragging to copy a URL does not open it. A double click's first press still
-  opens, as in every reference.
+  opens, as in every reference. Its second press is a word selection and presses no link, so with Shift
+  held it extends the selection.
+- **The link is asked before the selection, and its answer decides a Shift press** (#1129).
+  `LinkPointer.press` returns whether it pressed a live link; `PointerRouter` then holds the press and
+  gives it to the selection, as the event and the `forced` it was pressed with, at the first measured
+  motion off the cell. Released on the cell it is dropped: also where a frame took the link away
+  meanwhile and nothing opens, since the user aimed at a link and a selection they did not ask to change
+  is the worse outcome. A held press first ends an earlier local drag whose release never arrived:
+  nothing of the held click reaches the selection, so that drag's tick and `dragging` would outlive it.
+- **The consumer's hover hooks run after the frame is presented, never inside it** (#1129).
+  `LinkTracker.announce` compares what the consumer was last told (`told`) with what stands (`hovered`),
+  does nothing while `inFrame` answers yes, and `Terminal` calls it last in the frame path. Either hook
+  may dispose the widget or push a frame, so `tell` reads the state again after each one. A hook that
+  throws therefore costs no present, one that disposes the widget leaves nothing running on a dead
+  renderer, and a frame that both draws a link and starts mouse tracking announces nothing. On `dispose`
+  it runs after the renderer's own, for the first reason.
+- **A link a frame moves is a new hover** (`onLeave`, then `onHover` with the same URI), because
+  `sameLink` compares cells; the underline is redrawn on the same transition.
 - **A web-side OSC 8 link is a contiguous run of one URI** (`CellMirror.osc8Links`), continuing past a
   row's end only where the row soft-wraps. The frame-local index cannot identify an open across frames,
   so contiguity is the proxy.
@@ -160,7 +187,9 @@ the widget half from #934's derivations.
 - `justerm-web/src/links.ts` — `osc8Links`, `LinkController`, `LinkPort`, `LinkOptions`; the URL regex and validation policy
 - `justerm-web/src/link-tracker.ts` — `LinkTracker`, `hoverSpans`
 - `justerm-web/src/cell-mirror.ts` — `CellMirror`'s `osc8Links`, the per-cell URI column
-- `justerm-web/src/pointer.ts` — `pressGoesToApp`, `cellAt`, `PointerRouterDeps`
+- `justerm-web/src/pointer.ts` — `pressGoesToApp`, `cellAt`, `LinkPointer`, `PointerRouterDeps`,
+  `PointerRouter`'s `held` / `followPress`
+- `justerm-web/test/link-selection.test.ts` — the router, the selection and the links together
 - `justerm-renderer/src/frame.rs` — `pack_instances`; `overlay.rs` — `Overlay::is_link_hovered`; `webgl/grid_state.rs` — `set_link_hover`
 
 ## Reference behaviour
@@ -223,6 +252,12 @@ held in a `cell.rs` comment with no row.
 - **One `lineAt` costs the backend a whole `viewport_logical_lines`**, since core has no one-row entry
   point (declined on #934 when no consumer called `lineAt`; PenTerm now does, #2101). The question
   count is bounded by motion; the cost per question is not.
+- **A held Shift press keeps its pixel, not its content** (#1129, read, not measured). Where output
+  scrolls between the press and the pointer leaving the cell, a selection it *begins* is anchored on
+  what the cell shows by then; before #1129 the anchor was set at the press and moved with the text. An
+  *extend* is unaffected, since the motion that hands it over moves the same end again.
+- **The release of any button ends a local press** (measured on c626c91 and unchanged by #1129): with
+  the left button held on a link, a right button's release opens it.
 - **A widget with a11y wired keeps two viewport mirrors**, each applying every frame.
 - **Detection is viewport-only by construction.** A URL entirely in scrollback is never detected — a
   limitation no published document states.

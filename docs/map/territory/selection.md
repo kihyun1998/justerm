@@ -115,7 +115,9 @@ nothing (ghostty `Screen.selectAll`; the **maintainer's call** over xterm.js's w
 **The web half** (`selection.ts`).
 - `SelectionController` binds no listeners — since #902 `Terminal` feeds it through
   `TerminalOptions.selection` only the presses the application did not take
-  ([input encoding](input-encoding.md)). It converts pixels to cells (`cellAndSide`), maps click
+  ([input encoding](input-encoding.md)), and since #1129 a Shift press on a live link only once the
+  pointer leaves the pressed cell ([hyperlinks](hyperlinks.md)), so a Shift+click that opens a link
+  reaches neither the primary buffer nor the Alt-click cursor move. It converts pixels to cells (`cellAndSide`), maps click
   count to type (`modeForClick`), auto-scrolls a drag past the edge (`dragScrollSpeed`, xterm's
   `_getMouseEventScrollAmount`, ticked by `Terminal`), and turns a quick Alt-click at the live prompt
   into a cursor move instead (`onMoveCursor`, xterm `altClickMovesCursor`).

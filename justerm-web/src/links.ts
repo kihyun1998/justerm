@@ -116,6 +116,21 @@ export interface LinkPort {
 export interface LinkOptions {
   /** A link was activated. Opening it is the consumer's policy; the widget never opens anything. */
   onActivate(uri: string, ev: MouseEventLike): void;
+  /**
+   * The pointer is over the link `uri`, one a click there would activate: for a note that says where
+   * it opens, or shows the address an OSC 8 link's text can hide. Called once as the hover begins.
+   *
+   * `ev` is the pointer's last motion. A hover can also begin under a resting pointer, when a frame
+   * draws a link there or {@link port} answers, and `ev` is then the motion that brought it there.
+   */
+  onHover?(uri: string, ev: MouseEventLike): void;
+  /**
+   * The hover {@link onHover} announced ended: the pointer left the link, a frame removed or moved it,
+   * a press there would now go to the application, {@link activates} answered no, or the widget was
+   * disposed. Called once per `onHover`, and before the next one when the pointer goes from one link
+   * to another.
+   */
+  onLeave?(): void;
   /** Where plain-text URL detection reads its text. Omit it and only OSC 8 links are live. */
   port?: LinkPort;
   /** The URL pattern, run over each logical line. Defaults to {@link URL_REGEX}. */
@@ -198,9 +213,11 @@ export class LinkController {
     if (link) this.onActivate(link.uri);
   }
 
-  /** A press at `(row, col)`: remembers the link there for {@link release}. */
-  press(row: number, col: number): void {
+  /** A press at `(row, col)`: remembers the link there for {@link release}. Returns whether there is
+   * one. */
+  press(row: number, col: number): boolean {
     this.pressed = this.linkAt(row, col);
+    return this.pressed !== undefined;
   }
 
   /** A release at `(row, col)`: activates the link there when it is the pressed one. */
