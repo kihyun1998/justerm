@@ -560,3 +560,55 @@ describe("a hover a frame asks about again (#1130)", () => {
     expect(told).toEqual([]);
   });
 });
+
+describe("a press of another button dragged off a hovered link (#1130)", () => {
+  const RIGHT = { button: 2, buttons: 2 };
+
+  it.each([
+    ["Shift with it, with the hook", TRACKING, true, true, `Shift: ${URI}`],
+    ["Shift with it, without the hook", TRACKING, false, true, undefined],
+    ["it alone where nothing tracks", 0, false, false, URI],
+  ])("ends the hover, and no later frame begins one where it was: %s", (_name, mask, needsShift, shiftKey, uri) => {
+    const { router, told, shown, state, feed } = rig({ mask, needsShift });
+    const press = { ...RIGHT, shiftKey };
+    router.hover(at(1, 0));
+    expect(told).toEqual(uri ? [uri] : []);
+
+    router.down(at(1, 0, press));
+    router.hover(at(1, 0, { ...press, clientX: 17 }));
+    feed(frame(1, { 2: { text: "tick" } }));
+    expect(told).toEqual(uri ? [uri] : []);
+    router.hover(at(2, 0, press));
+    expect(told).toEqual(uri ? [uri, "leave"] : []);
+    router.hover(at(1, 0, press));
+    state.mask = 0;
+    feed(frame(1, { 2: { text: "tock" } }));
+
+    expect(told).toEqual(uri ? [uri, "leave"] : []);
+    expect(shown).toEqual(uri === URI ? [URI, "leave"] : []);
+  });
+
+  it("whose release never arrived leaves the hover to the next motion without a button", () => {
+    const { router, told } = rig({ mask: TRACKING, needsShift: true });
+    router.hover(at(1, 0));
+    router.down(at(1, 0, { ...RIGHT, shiftKey: true }));
+    router.hover(at(4, 1, { ...RIGHT, shiftKey: true }));
+
+    router.hover(at(3, 0));
+
+    expect(told).toEqual([`Shift: ${URI}`, "leave", `Shift: ${URI}`]);
+  });
+
+  it("does nothing more than it did to the selection and the links", () => {
+    const { router, port, opened, selectText } = rig({ mask: TRACKING, needsShift: true });
+    selectText();
+    router.hover(at(1, 0));
+
+    router.down(at(1, 0, { ...RIGHT, shiftKey: true }));
+    router.hover(at(4, 1, { ...RIGHT, shiftKey: true }));
+
+    expect(router.active).toBe(false);
+    expect(port.calls).toEqual([]);
+    expect(opened).toEqual([]);
+  });
+});

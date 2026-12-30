@@ -81,6 +81,12 @@ Two fixes the maintainer took into #1130 the same day, each a change for every c
 - **A press the application takes, dragged off the pressed cell, forgets the hover.** Until then the
   tracking ending before the next motion began a hover at the cell the pointer had left.
 
+One more on #1130 the same day, the maintainer's pick from what its check pass had left unfixed:
+
+- **A local press of another button, dragged off the pressed cell, forgets the hover too**, Shift with
+  the right button over a tracking application being the case found. It had the same outcome as the
+  press above, for every consumer, and dates from before #1130.
+
 Adjacent, not governing:
 
 - [ADR-0017 — mechanism vs policy](../../adr/0017-core-consumer-boundary-mechanism-vs-policy.md) —
@@ -192,13 +198,20 @@ the widget half from #934's derivations.
   widget and a tick started after that would never be stopped.
 - **A press the application takes is followed for the hover too** (#1130), since a hover that needs Shift
   can stand when one begins. The links are not handed the press: `PointerRouter.move` compares the last
-  hover's cell with the motion's (`LinkPointer.sameCell`, which knows a wide char's halves), after
-  reporting the motion, and calls `leave` where they differ. This also ends a plain hover that Shift
-  brought, where the press came after Shift was let go; until #1130 its underline outlived the drag.
-- **During any press a frame re-asks nothing, save that one which stops the tracking ends a hover that
-  needs Shift** (#1130), a Shift press the widget keeps included. The plain hover begins with the first
-  frame or motion after the release. `PointerRouter` keeps `hoverNeedsShift` for this, since the mask
-  has already changed by the time the frame asks.
+  hover's cell with the motion's (`endHoverOffCell`, through `LinkPointer.sameCell`, which knows a wide
+  char's halves), after reporting the motion, and calls `leave` where they differ. This also ends a plain
+  hover that Shift brought, where the press came after Shift was let go; until #1130 its underline
+  outlived the drag.
+- **A press no gesture follows ends the hover by its motion over the element** (#1130). A local press of
+  another button than the primary one starts no gesture, so `move` never hears of it: `hover` makes the
+  same comparison for any motion with a button held. Nothing waits for that button's release, which a
+  context menu may take: the hover returns with the next buttonless motion, as after any drag. A press
+  that is no local press and is not reported either, the back button over a tracking application, ends
+  the hover the same way.
+- **During a press the router follows, a frame re-asks nothing, save that one which stops the tracking
+  ends a hover that needs Shift** (#1130), a Shift press the widget keeps included. The plain hover
+  begins with the first frame or motion after the release. `PointerRouter` keeps `hoverNeedsShift` for
+  this, since the mask has already changed by the time the frame asks.
 - **A buttonless motion is reported before the links hear of it** (#1130), as a drag is: the hook they
   call may throw or dispose the widget, and the application is owed its report.
 - **Which click opens a link is part of its hover** (#1130). `LinkTracker.pointer` takes `needsShift` from
@@ -253,7 +266,7 @@ the widget half from #934's derivations.
 - `justerm-web/src/link-tracker.ts` — `LinkTracker`, `hoverSpans`
 - `justerm-web/src/cell-mirror.ts` — `CellMirror`'s `osc8Links`, the per-cell URI column
 - `justerm-web/src/pointer.ts` — `pressGoesToApp`, `cellAt`, `LinkPointer`, `PointerRouterDeps`,
-  `PointerRouter`'s `press` / `followPress` / `hoverLinks` / `leave`
+  `PointerRouter`'s `press` / `followPress` / `hoverLinks` / `endHoverOffCell` / `leave`
 - `justerm-web/test/link-selection.test.ts` — the router, the selection and the links together
 - `justerm-renderer/src/frame.rs` — `pack_instances`; `overlay.rs` — `Overlay::is_link_hovered`; `webgl/grid_state.rs` — `set_link_hover`
 

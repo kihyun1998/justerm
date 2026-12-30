@@ -138,10 +138,9 @@ export class LinkTracker {
   ): void {
     if (this.disposed) return;
     this.cell = cell && this.counts(ev, needsShift) ? this.lead(cell) : undefined;
-    if (needsShift !== this.needsShift) this.controller.pointerLeave();
+    if (!this.cell || needsShift !== this.needsShift) this.controller.pointerLeave();
     this.needsShift = needsShift;
     if (!this.cell) {
-      this.controller.pointerLeave();
       this.announce();
       return;
     }
@@ -224,9 +223,14 @@ export class LinkTracker {
     const hover = this.hovered;
     if (!hover || this.told || !this.hoverEv) return;
     this.told = hover;
-    const spans = hoverSpans(this.whole(hover.link.cells), this.rows);
-    if (hover.needsShift) this.deps.options.onHoverNeedsShift?.(hover.link.uri, this.hoverEv, spans);
-    else this.deps.options.onHover?.(hover.link.uri, this.hoverEv, spans);
+    const { options } = this.deps;
+    const { link, needsShift } = hover;
+    if (needsShift) options.onHoverNeedsShift?.(link.uri, this.hoverEv, this.spans(link));
+    else options.onHover?.(link.uri, this.hoverEv, this.spans(link));
+  }
+
+  private spans(link: Link): Uint32Array {
+    return hoverSpans(this.whole(link.cells), this.rows);
   }
 
   /** A link's cells with both halves of each wide char, each cell once: a port's line names a wide

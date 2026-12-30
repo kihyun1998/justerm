@@ -113,7 +113,7 @@ export interface PointerRouterDeps {
 export class PointerRouter {
   private gesture: "none" | "app" | "local" = "none";
   private press: LocalPress | undefined;
-  /** The last buttonless motion over the element, until the pointer leaves it. */
+  /** The last buttonless motion over the element, until {@link leave}. */
   private lastHover: MouseEventLike | undefined;
   /** Whether the application would have taken a press at the last hover handed to the links. */
   private hoverNeedsShift = false;
@@ -186,6 +186,10 @@ export class PointerRouter {
     if (this.gesture !== "app") return;
     if (ev.buttons === 0) this.gesture = "none"; // its release never arrived
     else if ((this.deps.mask() & MouseEvents.Drag) !== 0) this.report(ev, "motion");
+    this.endHoverOffCell(ev);
+  }
+
+  private endHoverOffCell(ev: MouseEventLike): void {
     const { links } = this.deps;
     if (!links || !this.lastHover) return;
     const geom = this.deps.getGeometry();
@@ -194,7 +198,11 @@ export class PointerRouter {
 
   /** Motion over the element. */
   hover(ev: MouseEventLike): void {
-    if (this.gesture !== "none" || ev.buttons !== 0) return;
+    if (this.gesture !== "none") return;
+    if (ev.buttons !== 0) {
+      this.endHoverOffCell(ev);
+      return;
+    }
     this.lastHover = ev;
     if ((this.deps.mask() & MouseEvents.Move) !== 0) this.report(ev, "motion");
     this.hoverLinks(ev);

@@ -4291,6 +4291,42 @@ test.describe("links (#934)", () => {
     expect((await probe(page)).told).toEqual([OSC8, null]);
   });
 
+  test("over an application tracking presses a Shift drag of the right button off a link ends its hover for good (#1130)", async ({
+    page,
+  }) => {
+    await still(page);
+    await appMouse(page, "?1000");
+    const on = await cell(page, 3, 14);
+    const beside = await cell(page, 3, 16);
+    const needsShift = `Shift+click: ${OSC8} @3,13,18`;
+    await page.mouse.move(on.x, on.y);
+    await expect.poll(async () => (await probe(page)).told).toEqual([needsShift]);
+
+    await page.keyboard.down("Shift");
+    await page.mouse.down({ button: "right" });
+    await page.mouse.move(on.x + 1, on.y);
+    await page.waitForTimeout(200);
+    expect((await probe(page)).told).toEqual([needsShift]);
+    await page.mouse.move(beside.x, beside.y, { steps: 4 });
+    await expect.poll(async () => (await probe(page)).told).toEqual([needsShift, null]);
+
+    // The application stops tracking with the button still held: the link left behind is not hovered.
+    await page.evaluate(() => {
+      const label = () => [...document.querySelectorAll("button")].find((b) => b.textContent!.startsWith("App mouse: "))!;
+      for (let i = 0; i < 4 && label().textContent !== "App mouse: OFF"; i++) label().click();
+      window.__output!(true);
+    });
+    await page.waitForTimeout(300);
+    await page.evaluate(() => window.__output!(false));
+    expect((await probe(page)).told).toEqual([needsShift, null]);
+    expect((await probe(page)).opens).toEqual([]);
+
+    await page.mouse.up({ button: "right" });
+    await page.keyboard.up("Shift");
+    await page.mouse.move(on.x, on.y);
+    await expect.poll(async () => (await probe(page)).told.at(-1)).toBe(OSC8);
+  });
+
   test("a right button released over a held left one opens no link, and the left release does (#1129)", async ({ page }) => {
     await still(page);
     const on = await cell(page, 1, 14);
