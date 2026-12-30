@@ -404,3 +404,31 @@ a drag that comes back to the child's size leaves what the engine cut.
 
 What this does not decide: that drag; the loss that remains with the built-in console; and whether `Pty`
 should turn `set_grow_from_history` off itself, which #1100 left to the consumer.
+
+## Amended 2026-12-30, #1131: on Windows a consumer can end the child with what it started
+
+**S13 — `Options::windows_job`, off by default, puts the child in a job object on Windows right after the
+spawn, and `Pty::terminate_tree` ends every process in it.** `Pty::terminate` and dropping the `Pty` end
+what they ended before, with the setting on or off. **A judgement made by the maintainer** at #1131's
+triage, over a job for every child: a job has a cost (S15), and which shells bear it is the consumer's
+policy. When to call which method is the consumer's too, since a program a person started from the shell is
+to outlive it. The two names are the maintainer's, at #1131's confirm stop. Decided on #1131's triage
+measurement, each run three Git Bashes ended 0 to 900 ms after they started: ending the child left a process
+in 4 of 150 runs, and ending a job in 0 of 150. The difference is small, so it does not show that nothing is
+ever left.
+
+**S14 — On macOS and Linux `terminate_tree` does what `terminate` does.** **A judgement made by the
+maintainer** at the same triage, over signalling the foreground process group too and over a method that
+exists on Windows only. What a child leaves behind there was not measured.
+
+**S15 — The job carries no limit** (a derivation). Allowing breakaway would let out what the job is for:
+Cygwin, which Git Bash's runtime is built from, starts its children outside a job that allows it. The cost is
+that a program in the job which asks for `CREATE_BREAKAWAY_FROM_JOB` fails to start its process, with
+`ERROR_ACCESS_DENIED`. Kill-on-close would make dropping the `Pty` end what S13 leaves running. The
+measurements are in [the PTY note](../map/territory/pty.md).
+
+Where Windows refuses the job the child runs without one and `terminate_tree` ends the child only (a
+derivation): a terminal that opens is worth more than one that fails over how it may later be ended.
+
+What this does not decide: a process the child starts before it is in the job. Closing that gap needs
+`portable-pty` to create the child suspended or in the job.

@@ -475,6 +475,7 @@ dependencies = [
  "libc",
  "portable-pty",
  "terminal_size",
+ "windows-sys",
 ]
 
 [[package]]

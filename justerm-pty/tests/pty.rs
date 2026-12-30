@@ -20,9 +20,12 @@ const MARKER: &str = "hello-from-the-child";
 const NUMBERED_LINES: usize = 9000;
 const UTF8_SAMPLE: &str = "\u{d55c}\u{ae00} e\u{301}";
 
-/// What the child does, chosen by the value of `JUSTERM_PTY_HELPER`.
+/// What the child does, chosen by the value of `JUSTERM_PTY_HELPER`: a mode, and after a space the
+/// argument a mode takes.
 fn helper(mode: &str) {
     use std::io::Write;
+    #[cfg(windows)]
+    let (mode, argument) = mode.split_once(' ').unwrap_or((mode, ""));
     let say = |s: &str| {
         let mut out = std::io::stdout();
         out.write_all(s.as_bytes()).unwrap();
@@ -118,6 +121,31 @@ fn helper(mode: &str) {
         "late-print" => {
             std::thread::sleep(Duration::from_millis(1500));
             say("LATE-OUTPUT\n");
+        }
+        // Start a grandchild with no console, then wait for a line. The argument is the port of
+        // `Grandchild`.
+        #[cfg(windows)]
+        "start-a-grandchild" => {
+            use std::os::windows::process::CommandExt;
+            const DETACHED_PROCESS: u32 = 0x8;
+            std::process::Command::new(std::env::current_exe().unwrap())
+                .env(HELPER, format!("echo-over-a-socket {argument}"))
+                .creation_flags(DETACHED_PROCESS)
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .unwrap();
+            read_line();
+            std::process::exit(0);
+        }
+        // Send back every byte received, until the other end closes.
+        #[cfg(windows)]
+        "echo-over-a-socket" => {
+            let port: u16 = argument.parse().unwrap();
+            let mut socket = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+            let mut echo = socket.try_clone().unwrap();
+            let _ = std::io::copy(&mut socket, &mut echo);
         }
         // Print forty numbered lines, then print the line that comes back.
         #[cfg(windows)]
@@ -276,12 +304,30 @@ fn spawn_with(
     mode: &str,
     options: Options,
 ) -> (Pty, Recorder, mpsc::Receiver<Exit>) {
+    spawn_command(engine, helper_command(mode), options)
+}
+
+fn with_a_job() -> Options {
+    Options {
+        windows_job: true,
+        ..Options::default()
+    }
+}
+
+fn helper_command(mode: &str) -> Command {
+    Command::new(std::env::current_exe().unwrap()).env(HELPER, mode)
+}
+
+fn spawn_command(
+    engine: Engine,
+    command: Command,
+    options: Options,
+) -> (Pty, Recorder, mpsc::Receiver<Exit>) {
     let mut session = Session::new(engine);
     let rec = Recorder::default();
     session.subscribe(Box::new(rec.clone()));
     rec.0.lock().unwrap().clear();
     let (tx, rx) = mpsc::channel();
-    let command = Command::new(std::env::current_exe().unwrap()).env(HELPER, mode);
     let pty = Pty::spawn(
         command,
         session,
@@ -446,15 +492,193 @@ fn dropping_the_pty_terminates_the_child_and_still_reports_its_exit() {
 }
 
 fn terminate_ends_a_child_that_ignores_sighup() {
-    let (pty, rec, rx) = spawn("ignore-hup-then-sleep", Options::default());
+    ends_a_child_that_ignores_sighup(Pty::terminate);
+}
+
+fn terminate_tree_ends_a_child_that_ignores_sighup() {
+    ends_a_child_that_ignores_sighup(Pty::terminate_tree);
+}
+
+fn ends_a_child_that_ignores_sighup(end: fn(&Pty)) {
+    let (pty, rec, rx) = spawn("ignore-hup-then-sleep", with_a_job());
     assert!(eventually(Duration::from_secs(10), || rec
         .text()
         .contains(MARKER)));
-    pty.terminate();
+    end(&pty);
     let exit = rx
         .recv_timeout(Duration::from_secs(20))
         .expect("SIGKILL follows the ignored SIGHUP");
     assert!(!exit.success(), "{exit:?}");
+}
+
+/// A process the child started, on the other end of a socket that closes when it ends.
+#[cfg(windows)]
+struct Grandchild(std::net::TcpStream);
+
+#[cfg(windows)]
+impl Grandchild {
+    fn answers(&mut self) -> bool {
+        use std::io::{Read, Write};
+        self.0.write_all(b"?").is_ok() && self.0.read_exact(&mut [0]).is_ok()
+    }
+
+    fn goes_on(&mut self) -> bool {
+        std::thread::sleep(Duration::from_millis(500));
+        self.answers()
+    }
+
+    fn has_ended(&mut self) -> bool {
+        use std::io::{ErrorKind, Read};
+        match self.0.read(&mut [0]) {
+            Ok(read) => read == 0,
+            Err(e) => !matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut),
+        }
+    }
+}
+
+/// A child run by `command`, given the helper mode to run, and the grandchild it started.
+#[cfg(windows)]
+fn spawn_with_a_grandchild(
+    command: impl FnOnce(&str) -> Command,
+    options: Options,
+) -> (Pty, mpsc::Receiver<Exit>, Grandchild) {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let command = command(&format!("start-a-grandchild {port}"));
+    let (pty, rec, rx) = spawn_command(Engine::new(80, 24), command, options);
+    let mut socket = None;
+    assert!(
+        eventually(Duration::from_secs(20), || {
+            socket = listener.accept().ok();
+            socket.is_some()
+        }),
+        "the grandchild starts: {:?}",
+        rec.text()
+    );
+    let (socket, _) = socket.unwrap();
+    socket.set_nonblocking(false).unwrap();
+    socket
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    let mut grandchild = Grandchild(socket);
+    assert!(grandchild.answers());
+    (pty, rx, grandchild)
+}
+
+#[cfg(windows)]
+fn assert_terminated_once(rx: &mpsc::Receiver<Exit>) {
+    let exit = rx
+        .recv_timeout(Duration::from_secs(20))
+        .expect("the child ends");
+    assert!(!exit.success(), "{exit:?}");
+    assert_eq!(
+        rx.recv_timeout(Duration::from_secs(20)),
+        Err(mpsc::RecvTimeoutError::Disconnected),
+        "the exit is reported once"
+    );
+}
+
+#[cfg(windows)]
+fn terminate_tree_ends_the_child_and_what_it_started() {
+    terminate_tree_ends_the_grandchild_of(helper_command);
+}
+
+#[cfg(windows)]
+fn terminate_tree_ends_what_a_git_bash_started() {
+    let bash = git_bash();
+    terminate_tree_ends_the_grandchild_of(|mode| {
+        Command::new(bash)
+            .arg("-c")
+            .arg("\"$HELPER_EXE\"; true")
+            .env("HELPER_EXE", std::env::current_exe().unwrap())
+            .env(HELPER, mode)
+    });
+}
+
+#[cfg(windows)]
+fn terminate_tree_ends_the_grandchild_of(command: impl FnOnce(&str) -> Command) {
+    let (pty, rx, mut grandchild) = spawn_with_a_grandchild(command, with_a_job());
+    pty.terminate_tree();
+    assert_terminated_once(&rx);
+    assert!(grandchild.has_ended(), "the grandchild ends too");
+}
+
+/// The bash of the Git for Windows that `git` runs from, which these tests need.
+#[cfg(windows)]
+fn git_bash() -> std::path::PathBuf {
+    let output = std::process::Command::new("git")
+        .arg("--exec-path")
+        .output()
+        .expect("git is on the path");
+    let exec_path = String::from_utf8(output.stdout).unwrap();
+    let bash = std::path::Path::new(exec_path.trim())
+        .ancestors()
+        .map(|folder| folder.join("usr").join("bin").join("bash.exe"))
+        .find(|bash| bash.is_file());
+    bash.unwrap_or_else(|| panic!("no Git Bash above {exec_path}"))
+}
+
+#[cfg(windows)]
+fn terminate_with_a_job_leaves_what_the_child_started() {
+    leaves_the_grandchild(with_a_job(), |pty| {
+        pty.terminate();
+        Some(pty)
+    });
+}
+
+#[cfg(windows)]
+fn dropping_the_pty_with_a_job_leaves_what_the_child_started() {
+    leaves_the_grandchild(with_a_job(), |pty| {
+        drop(pty);
+        None
+    });
+}
+
+#[cfg(windows)]
+fn terminate_tree_with_no_job_ends_only_the_child() {
+    leaves_the_grandchild(Options::default(), |pty| {
+        pty.terminate_tree();
+        Some(pty)
+    });
+}
+
+/// `end` ends the child and not the grandchild. It hands back a pty it did not drop, so that the
+/// drop is not what is tested.
+#[cfg(windows)]
+fn leaves_the_grandchild(options: Options, end: impl FnOnce(Pty) -> Option<Pty>) {
+    let (pty, rx, mut grandchild) = spawn_with_a_grandchild(helper_command, options);
+    let _held = end(pty);
+    assert_terminated_once(&rx);
+    assert!(grandchild.goes_on());
+}
+
+/// The pump is held in its tick while the child exits, so the first call comes before the pty has
+/// seen the exit and the second after it.
+#[cfg(windows)]
+fn terminate_tree_after_the_exit_ends_nothing() {
+    let pump = Arc::new(Mutex::new(()));
+    let on_tick: OnTick = Box::new({
+        let pump = Arc::clone(&pump);
+        move |_| drop(pump.lock())
+    });
+    let options = Options {
+        on_tick: Some(on_tick),
+        ..with_a_job()
+    };
+    let (pty, rx, mut grandchild) = spawn_with_a_grandchild(helper_command, options);
+    let held = pump.lock().unwrap();
+    pty.write(b"\r").unwrap();
+    std::thread::sleep(Duration::from_secs(1));
+    pty.terminate_tree();
+    assert_eq!(rx.try_recv(), Err(mpsc::TryRecvError::Empty));
+    drop(held);
+    let exit = rx
+        .recv_timeout(Duration::from_secs(20))
+        .expect("the child exits by itself");
+    assert!(exit.success(), "{exit:?}");
+    pty.terminate_tree();
+    assert!(grandchild.goes_on());
 }
 
 struct LocksTheSessionAndDropsSlowly {
@@ -2097,17 +2321,25 @@ fn a_child_that_exits_while_paused_loses_nothing_once_resumed() {
 }
 
 fn terminate_ends_a_paused_raw_pty() {
+    ends_a_paused_raw_pty(Pty::terminate);
+}
+
+fn terminate_tree_ends_a_paused_raw_pty() {
+    ends_a_paused_raw_pty(Pty::terminate_tree);
+}
+
+fn ends_a_paused_raw_pty(end: fn(&Pty)) {
     let sink = RawRecorder::default();
     sink.pause.store(true, Ordering::SeqCst);
-    let (pty, rx, _exited) = spawn_raw("flood-then-sleep", Options::default(), sink.clone());
+    let (pty, rx, _exited) = spawn_raw("flood-then-sleep", with_a_job(), sink.clone());
     assert!(eventually(Duration::from_secs(10), || sink
         .calls
         .load(Ordering::SeqCst)
         >= 1));
     std::thread::sleep(Duration::from_millis(300));
-    pty.terminate();
+    end(&pty);
     rx.recv_timeout(Duration::from_secs(5))
-        .expect("terminate ends the child without a resume");
+        .expect("the child ends without a resume");
 }
 
 fn main() {
@@ -2248,6 +2480,14 @@ fn main() {
             terminate_ends_a_paused_raw_pty as fn(),
         ),
         (
+            "terminate_tree_ends_a_paused_raw_pty",
+            terminate_tree_ends_a_paused_raw_pty as fn(),
+        ),
+        (
+            "terminate_tree_ends_a_child_that_ignores_sighup",
+            terminate_tree_ends_a_child_that_ignores_sighup as fn(),
+        ),
+        (
             "a_raw_sink_may_resize_from_inside_its_own_calls",
             a_raw_sink_may_resize_from_inside_its_own_calls as fn(),
         ),
@@ -2333,6 +2573,30 @@ fn main() {
         (
             "frame_mode_ignores_the_start_cursor",
             frame_mode_ignores_the_start_cursor as fn(),
+        ),
+        (
+            "terminate_tree_ends_the_child_and_what_it_started",
+            terminate_tree_ends_the_child_and_what_it_started as fn(),
+        ),
+        (
+            "terminate_tree_ends_what_a_git_bash_started",
+            terminate_tree_ends_what_a_git_bash_started as fn(),
+        ),
+        (
+            "terminate_with_a_job_leaves_what_the_child_started",
+            terminate_with_a_job_leaves_what_the_child_started as fn(),
+        ),
+        (
+            "dropping_the_pty_with_a_job_leaves_what_the_child_started",
+            dropping_the_pty_with_a_job_leaves_what_the_child_started as fn(),
+        ),
+        (
+            "terminate_tree_with_no_job_ends_only_the_child",
+            terminate_tree_with_no_job_ends_only_the_child as fn(),
+        ),
+        (
+            "terminate_tree_after_the_exit_ends_nothing",
+            terminate_tree_after_the_exit_ends_nothing as fn(),
         ),
     ]);
     #[cfg(unix)]

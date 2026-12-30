@@ -36,6 +36,9 @@
 //! legacy-encoding child is set up through its console code page (for example `chcp` in the
 //! command), not through a hook.
 
+#[cfg(windows)]
+mod job;
+
 use std::borrow::Cow;
 use std::collections::VecDeque;
 use std::ffi::OsString;
@@ -48,6 +51,9 @@ use std::time::{Duration, Instant};
 
 use justerm_core::{MAX_COLUMNS, MAX_ROWS, MIN_COLUMNS, Session, TermEvent};
 use portable_pty::{Child, MasterPty, PtySize, SlavePty, native_pty_system};
+
+#[cfg(windows)]
+use crate::job::Job;
 
 /// The program to run in the pseudo-terminal, and how. Which shell, which environment and which
 /// directory are the consumer's choice; this only carries them.
@@ -191,6 +197,18 @@ pub struct Options {
     /// top left, is right for a fresh terminal; a consumer that starts a pty in a terminal still
     /// holding output passes its real cursor. Clamped to the pty's size.
     pub start_cursor: CursorPosition,
+    /// On Windows, put the child in a job object right after it is started, so that
+    /// [`Pty::terminate_tree`] can end it together with what it started. Off by default. On macOS and
+    /// Linux it does nothing.
+    ///
+    /// - **What is in the job:** the child, what it starts, and what those start. A process the child
+    ///   started before it was in the job stays outside, and so does one that another process starts
+    ///   on request, as WMI's `Win32_Process.Create` does.
+    /// - **What it costs:** a program in the job that asks Windows to start a process outside it
+    ///   (`CREATE_BREAKAWAY_FROM_JOB`) fails to start that process, with `ERROR_ACCESS_DENIED`.
+    /// - **What it does not change:** what [`Pty::terminate`] and dropping the [`Pty`] end.
+    /// - Where Windows refuses the job, the child runs without one, and nothing reports it.
+    pub windows_job: bool,
 }
 
 /// A cell position, 0-based from the top left, as [`Options::start_cursor`] takes it.
@@ -221,6 +239,7 @@ impl Default for Options {
             on_resized: None,
             on_tick: None,
             start_cursor: CursorPosition::default(),
+            windows_job: false,
         }
     }
 }
@@ -235,6 +254,7 @@ impl std::fmt::Debug for Options {
             .field("on_resized", &self.on_resized.is_some())
             .field("on_tick", &self.on_tick.is_some())
             .field("start_cursor", &self.start_cursor)
+            .field("windows_job", &self.windows_job)
             .finish()
     }
 }
@@ -263,7 +283,7 @@ pub trait RawSink: Send {
     ///   within 50 ms when none comes, also while reading is paused.
     ///
     /// It runs on the reader thread or the pump thread, under the lock `output` runs under, so it
-    /// must not call [`Pty::resume`] or [`Pty::terminate`], which take that lock. It may call
+    /// must not call [`Pty::resume`], [`Pty::terminate`] or [`Pty::terminate_tree`], which take that lock. It may call
     /// `Pty::resize`, and so may `output`.
     ///
     /// A size still waiting when the child exits arrives before `on_exit`. None arrives after it,
@@ -285,7 +305,7 @@ pub enum Flow {
     /// - On macOS the child cannot finish exiting while its output is unread, so a pause holds
     ///   its exit too, and the exit is reported after `resume`.
     ///
-    /// [`Pty::terminate`], and dropping the `Pty`, end a pause.
+    /// [`Pty::terminate`], [`Pty::terminate_tree`], and dropping the `Pty`, end a pause.
     Pause,
 }
 
@@ -656,7 +676,26 @@ impl RawState {
 /// the kill takes.
 struct ChildState {
     child: Box<dyn Child + Send + Sync>,
+    #[cfg(windows)]
+    job: Option<Job>,
     exited: bool,
+}
+
+impl ChildState {
+    fn kill(&mut self) {
+        let _ = self.child.kill();
+    }
+
+    fn kill_tree(&mut self) {
+        #[cfg(windows)]
+        if let Some(job) = &self.job {
+            let child_exited = matches!(self.child.try_wait(), Ok(Some(_)));
+            if child_exited || job.terminate() {
+                return;
+            }
+        }
+        self.kill();
+    }
 }
 
 /// Where everything bound for the child is handed over: the writer thread's channel. `None` once
@@ -798,6 +837,8 @@ fn start_with(
         .slave
         .spawn_command(command.build())
         .map_err(io_error)?;
+    #[cfg(windows)]
+    let job = options.windows_job.then(|| Job::holding(&*child)).flatten();
     // The slave stays open in this process otherwise, and a Unix reader would never see EOF. A
     // macOS Raw mode pty keeps it until the exit drain is done.
     let held_slave = if cfg!(target_os = "macos") && matches!(target, Target::Raw(_)) {
@@ -819,6 +860,8 @@ fn start_with(
     };
     let child = Arc::new(Mutex::new(ChildState {
         child,
+        #[cfg(windows)]
+        job,
         exited: false,
     }));
     let master: Master = Arc::new(Mutex::new(Some(pair.master)));
@@ -1040,13 +1083,35 @@ impl Pty {
     /// Its exit is reported through `on_exit` like any other. Once the child has exited, this does
     /// nothing. In [Raw mode](Pty::spawn_raw) it also ends a [pause](Flow::Pause): reading goes on
     /// until the exit, since on macOS the child cannot finish exiting while its output is unread.
+    ///
+    /// On Windows only the child is terminated. A program it started that still uses the
+    /// pseudo-terminal's console is told to close when that console closes after the exit, and any
+    /// other goes on. [`Pty::terminate_tree`] can end those too.
     pub fn terminate(&self) {
+        self.end_child(ChildState::kill);
+    }
+
+    /// End the child, and on Windows with [`Options::windows_job`] on, what it started too.
+    ///
+    /// - On Windows with the setting on, every process in the child's job is terminated; the setting
+    ///   says which those are. That includes a program the user started from the shell and means to
+    ///   keep.
+    /// - With no job, and on macOS and Linux, this does what [`Pty::terminate`] does.
+    ///
+    /// When to use which is the consumer's choice. In everything else it is as `terminate`: the exit
+    /// is reported through `on_exit`, a [pause](Flow::Pause) ends, and once the child has exited it
+    /// does nothing, so what an exited child left running goes on.
+    pub fn terminate_tree(&self) {
+        self.end_child(ChildState::kill_tree);
+    }
+
+    fn end_child(&self, kill: impl FnOnce(&mut ChildState)) {
         if let Target::Raw(raw) = &self.target {
             raw.release(|state| state.draining = true);
         }
         let mut state = lock(&self.child);
         if !state.exited {
-            let _ = state.child.kill();
+            kill(&mut state);
         }
     }
 }

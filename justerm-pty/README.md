@@ -14,6 +14,11 @@ Runs a command in a pseudo-terminal and drives a [`justerm-core`](https://crates
   when the console's repaint begins, so reading the grid straight after the call can still show the old
   one. For a live drag, `Pty::resize_screen` reflows the screen at every step and
   `Pty::resize_child` tells the child once, when you decide the drag has ended.
+- **Ending the child.** `Pty::terminate`, and dropping the `Pty`, end the child alone. On Windows what
+  the child started can go on after it: a Git Bash ended while it starts can leave a `git.exe` behind.
+  Turn `Options::windows_job` on and call `Pty::terminate_tree` to end the child together with what it
+  started. That also ends a program the user started from the shell and means to keep, so when to call
+  which is yours to decide. On macOS and Linux `terminate_tree` does what `terminate` does.
 - **Encodings.** For a child that does not write UTF-8, inject a decoder and an encoder through
   `Options`. The engine itself reads UTF-8 only. On Windows leave both unset: the ConPTY carries
   UTF-8 both ways, whatever the child's encoding, and a child's legacy encoding is set through its

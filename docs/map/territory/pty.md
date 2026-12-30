@@ -35,8 +35,9 @@ OS call in the family lives here.
   its #1094 amendment S1–S3 (the screen and the child resize apart; a drag back to the child's size
   is still signalled), its #1104 amendment S4 (a Windows resize can wait for the repaint), its
   #1122 amendment S5–S7 (a Raw mode sink is told when to take a size), and its #1123 amendment S8–S9
-  (a Frame mode consumer hears the sizes the engine takes), and its #1124 amendment S10–S12 (with a
-  newer ConPTY a size is taken at once).
+  (a Frame mode consumer hears the sizes the engine takes), its #1124 amendment S10–S12 (with a
+  newer ConPTY a size is taken at once), and its #1131 amendment S13–S15 (on Windows a consumer can end
+  the child with what it started).
 - [ADR-0030 — which directory owns what](../../adr/0030-which-directory-owns-what.md) — the
   `justerm-pty/` row and its 2026-10-12 re-open note.
 - `docs/architecture.md` §Cadence — the timer paces frames only; replies and exit detection are off it.
@@ -251,9 +252,40 @@ that took them.
   Unix reap the pid can belong to an unrelated process, and `portable-pty`'s killer sends a bare
   `kill(pid, SIGHUP)` (read in `portable-pty`, #1045).
 - **Terminate escalates on Unix.** It calls the child's own `kill`, which is `SIGHUP` then `SIGKILL`
-  after about 250 ms, not the `clone_killer` handle, which sends `SIGHUP` only. On Windows it is
-  `TerminateProcess`, exit code 127 (both read in `portable-pty`, #1045). Either way the exit is
-  reported as a natural one. In Raw mode `terminate` first releases a pause.
+  after about 250 ms, not the `clone_killer` handle, which sends `SIGHUP` only (read in
+  `portable-pty`, #1045). On Windows it is `TerminateProcess`, exit code 1 (read in `portable-pty` 0.9.0
+  and measured, #1131). Either way the exit is reported as a natural one. In Raw mode `terminate` first releases a pause.
+- **On Windows `terminate` ends the child, and closing the console ends some of the rest** (#1131).
+  The pump closes the pseudo-console after the child's exit, which sends `CTRL_CLOSE_EVENT` to each
+  program still on it. Measured on build 26300: a grandchild on the pty's console ended with no job, after
+  `terminate`, a drop and the child's own exit; one started with `DETACHED_PROCESS` went on after all
+  three. The `git.exe` a starting Git Bash leaves has its one thread suspended (#1131). So a test of what
+  goes on, or of what a job ends, needs a grandchild with no console: with one on the console the first
+  is always red and the second green without a job.
+- **`Pty::terminate_tree` ends the child's job** (#1131, S13–S15). With `Options::windows_job` on,
+  `start_with` calls `Job::holding` as soon as `spawn_command` returns, and `ChildState` keeps the job.
+  `terminate_tree` is `terminate` with `ChildState::kill_tree` in place of `ChildState::kill`: the same
+  lock, `exited` check and pause release, and the same exit code. It ends the child alone where there is no
+  job (the setting off, Windows refused it, or not Windows) or `TerminateJobObject` fails.
+  - **`ChildState::exited` is late, and here that matters.** The pump sets it at its next poll, up to
+    `EXIT_POLL` after the exit, or longer while a callback holds the pump. Killing a dead child does
+    nothing, but its job outlives it, so `kill_tree` asks the child itself (`try_wait`) first. Without
+    that, a call 5 ms after the child was told to exit ended the grandchild in 8 of 12 runs, and
+    `terminate` in none (#1131 review). `terminate_tree_after_the_exit_ends_nothing` holds the pump in
+    its tick to reach that moment. An exit between the question and the kill is still possible.
+  - **The job must not allow breakaway.** Cygwin starts its children with `CREATE_BREAKAWAY_FROM_JOB` when
+    the job allows it. Measured at #1131's triage with one Git Bash: with
+    `JOB_OBJECT_LIMIT_BREAKAWAY_OK` no `git.exe` was ever in the job, and without it three were. Setting it
+    reddens `terminate_tree_ends_what_a_git_bash_started` and no other test: a child that does not ask to
+    break away stays in either way. The cost is that a program in the job that asks for it fails to start
+    its process with `ERROR_ACCESS_DENIED` (measured, triage).
+  - **The job must not be kill-on-close.** The handle closes with the last holder of `ChildState`, so a
+    dropped `Pty` would end what `terminate` leaves.
+    `dropping_the_pty_with_a_job_leaves_what_the_child_started` goes red with that limit.
+  - **What it buys**: at triage (Windows 11 build 26300), three Git Bashes ended 0 to 900 ms after they
+    started left a process in 4 of 150 runs with only the child ended, and in 0 of 150 with the job.
+  - Without `MSYSTEM=MINGW64` in its environment the real `usr\bin\bash.exe` found no `git.exe` and the
+    leak never showed (triage), so a run that leaves nothing needs one that does beside it.
 - **A failed read is reported on `Exit::read_error`, with no timing test** (#1062). The dependencies
   already turn the ordinary end into `Ok(0)`: `filedescriptor` 0.8.3's Windows `read` maps
   `ReadFile`'s `BrokenPipe` to `Ok(0)`, and `portable-pty` 0.9.0's Unix `PtyFd::read` maps `EIO`
@@ -426,7 +458,8 @@ that took them.
 - `justerm-pty/src/lib.rs` — `Command`, `Decode`, `Encode`, `Options`, `CursorPosition`, `OnOutput`,
   `OnResized`, `Options::on_resized`, `OnTick`, `RawSink`, `Flow`, `Exit::read_error`, `Exit::success`, `Pty::spawn`, `Pty::spawn_raw`,
   `Pty::session`, `Pty::resume`, `Pty::write`, `Pty::resize`, `Pty::resize_screen`,
-  `Pty::resize_child`, `Pty::tell_child`, `Pty::screen_moved`, `Pty::terminate`, `Target`, `Raw`,
+  `Pty::resize_child`, `Pty::tell_child`, `Pty::screen_moved`, `Pty::terminate`, `Pty::terminate_tree`,
+  `Pty::end_child`, `Options::windows_job`, `ChildState::kill`, `ChildState::kill_tree`, `Target`, `Raw`,
   `Target::waits_for_a_repaint`, `Target::take_sizes_at_once`, `Frame`, `Frame::resize`, `Frame::take_deferred`, `grid_size`, `DeferredResize`,
   `DeferredResize::find_repaint`, `REPAINT_START`,
   `REPAINT_WAIT`, `CURSOR_HIDE`, `completes`, `Pump::hand_over_due_resize`, `RawSink::resized`,
@@ -439,6 +472,7 @@ that took them.
   inject a failing reader through `start_with` (`a_failed_read_is_reported_on_the_exit`), or a scripted
   one, which proves the order of `output` and `resized`, and of `on_output` and `on_resized`, under
   either `TakeSize` on every OS
+- `justerm-pty/src/job.rs` — `Job`, `Job::holding`, `Job::terminate`, `TERMINATED`: Windows only
 - `justerm-pty/tests/pty.rs` — `HELPER`, `helper`, `main`: a harness-free runner. With that variable
   set the binary is the child; without it, it runs the tests against itself, gating some by OS with
   `cfg` inside `main`
@@ -453,6 +487,18 @@ The other comparisons this territory made are attributed to their own sources:
 - dropping the slave after spawn — node-pty, portable-pty, alacritty and creack/pty drop it;
   pexpect#662 was closed unfixed; Go's `cmd/go` tests delay the child's exit instead (#1057,
   unpinned);
+- what a job holds — Microsoft's
+  [Job Objects](https://learn.microsoft.com/windows/win32/procthread/job-objects) and
+  [Nested Jobs](https://learn.microsoft.com/windows/win32/procthread/nested-jobs): a job object's
+  processes pass membership to those they create, not to those created through WMI
+  (`Win32_Process.Create`; one run at #1131's review: a `ping` started that way outlived
+  `terminate_tree`, one from `Start-Process` did not), and a job that allows no breakaway holds them
+  even inside one that does. Closing the console:
+  [ClosePseudoConsole](https://learn.microsoft.com/windows/console/closepseudoconsole). When Cygwin
+  breaks away: `setup_user_rlimits` in
+  [resource.cc](https://github.com/cygwin/cygwin/blob/main/winsup/cygwin/resource.cc), acted on in
+  [spawn.cc](https://github.com/cygwin/cygwin/blob/main/winsup/cygwin/spawn.cc) (all read for #1131,
+  2026-12-30, unpinned);
 - the crate layout — wezterm's `pty/` crate and alacritty's `tty` module, in ADR-0030's re-open note.
 
 PenTerm's former local PTY loop is the consumer this replaced, not a reference.
@@ -626,3 +672,14 @@ crate is where it is discharged.
 - **No test reaches the pid-reuse guard** (`ChildState::exited`). A reused pid cannot be arranged
   deterministically, so removing the guard stays green on every OS. It rests on reading
   `portable-pty`'s Unix killer.
+- **A process the child starts before it is in the job stays outside it** (#1131, S13). A console child on
+  the built-in console did not get that far: with one second put between the spawn and `Job::holding`,
+  every test in `justerm-pty/tests/pty.rs` that starts a grandchild stayed green, a Git Bash's included
+  (build 26300, one run). The likely reason is that such a child waits for the answer to the start-up
+  `ESC[6n`, and the reader that answers starts later. Not measured: a child that is not a console program,
+  and a newer ConPTY.
+- **No test has Windows refuse the job** (#1131). It cannot be arranged through the public API. With
+  `Job::holding` made to answer `None`, and with `TerminateJobObject` given a null handle, the child still
+  ended and its exit was reported, and only the grandchild went on.
+- **What `terminate_tree` leaves was not measured** (#1131) for Git's launcher (`bin\bash.exe`) with the
+  job assigned at the spawn, nor what `terminate` leaves on macOS and Linux.
