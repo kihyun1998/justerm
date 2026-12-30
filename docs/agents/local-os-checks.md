@@ -25,7 +25,8 @@ proves that the others cannot:
 
 ### On Windows
 
-- **Windows:** natively, `cargo test -p justerm-pty`.
+- **Windows:** natively, `cargo test -p justerm-pty`. It needs Git for Windows with `git` on the PATH:
+  without it `terminate_tree_ends_what_a_git_bash_started` fails.
 - **Linux:** via WSL, `Ubuntu-24.04`. Setup, once:
   - **Toolchain.** In user space, at the version `rust-toolchain.toml` pins; no sudo needed:
     `wsl -d Ubuntu-24.04 -e bash -lc 'curl --proto "=https" --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain <channel> --no-modify-path'`

@@ -284,6 +284,17 @@ that took them.
     `dropping_the_pty_with_a_job_leaves_what_the_child_started` goes red with that limit.
   - **What it buys**: at triage (Windows 11 build 26300), three Git Bashes ended 0 to 900 ms after they
     started left a process in 4 of 150 runs with only the child ended, and in 0 of 150 with the job.
+    Measured again on the same build with the code as shipped (commit `0a8456c`, 2026-12-30): a program
+    started three shells through `Pty::spawn` in Frame mode (`--login -i`, `MSYSTEM=MINGW64`), ended them
+    0 to 900 ms later and quit at once. Processes were counted 3 s after, when any was left at 0.8 s.
+
+    | What was started | What ended it | Runs that left a process |
+    |---|---|---|
+    | the real `usr\bin\bash.exe` | `terminate` | 4 of 123 |
+    | the real `usr\bin\bash.exe` | `terminate_tree`, `windows_job` on | 0 of 123 |
+    | Git's launcher, `bin\bash.exe` | `terminate_tree`, `windows_job` on | 0 of 122 |
+
+    The launcher was not run with `terminate`, so its row has no run that leaves a process beside it.
   - Without `MSYSTEM=MINGW64` in its environment the real `usr\bin\bash.exe` found no `git.exe` and the
     leak never showed (triage), so a run that leaves nothing needs one that does beside it.
 - **A failed read is reported on `Exit::read_error`, with no timing test** (#1062). The dependencies
@@ -681,5 +692,4 @@ crate is where it is discharged.
 - **No test has Windows refuse the job** (#1131). It cannot be arranged through the public API. With
   `Job::holding` made to answer `None`, and with `TerminateJobObject` given a null handle, the child still
   ended and its exit was reported, and only the grandchild went on.
-- **What `terminate_tree` leaves was not measured** (#1131) for Git's launcher (`bin\bash.exe`) with the
-  job assigned at the spawn, nor what `terminate` leaves on macOS and Linux.
+- **What `terminate` leaves on macOS and Linux was not measured** (#1131).

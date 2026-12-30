@@ -35,9 +35,10 @@ Read from the source (workflow and script comments) unless a record is named.
   rustdoc, the doc and map gates, the pin and published-prose gates), `renderer` (the excluded
   renderer crate by manifest path), `renderer-proofs` (browser), `web` (typecheck, vitest, tsup),
   `web-e2e` (browser, on Linux and macOS since a paste chord is the platform's, #1117; WebKit on macOS
-  only, #1119, #1127), `pty` (macOS + Windows, ADR-0034 D6) and `wasm` (the decoder on wasm32 plus the node
-  smokes). Anything that downloads a browser or depends on runner fonts is kept apart from
-  the deterministic cargo gate, because one flaky job beside a reliable one degrades both.
+  only, #1119, #1127), `pty` (`justerm-pty`'s tests on macOS + Windows, ADR-0034 D6, and on Windows its
+  clippy) and `wasm` (the decoder on wasm32 plus the node smokes). Anything that downloads a browser or
+  depends on runner fonts is kept apart from the deterministic cargo gate, because one flaky job beside
+  a reliable one degrades both.
 - **`--workspace` reaches three crates** — `justerm-core`, `justerm-wasm-decode` and `justerm-pty`
   (root `Cargo.toml` `members`). `fuzz`, `justerm-facade` and `justerm-renderer` are excluded, so each
   gate for them is named by `--manifest-path` or does not exist
@@ -116,6 +117,9 @@ Read from the source (workflow and script comments) unless a record is named.
     `--enable-unsafe-swiftshader` (`chromium.ts`). The `.d.ts` gate builds ahead of the proofs so a
     flaky proof cannot hide a prose defect, from `--target web --dev` rather than the published
     `bundler` target — measured to differ only in wasm-pack's own init-function docs.
+  - *`pty` clippy*: on the Windows leg only. The `test` job's clippy runs on Linux, which compiles no
+    `#[cfg(windows)]` code, so nothing linted `justerm-pty/src/job.rs` (#1131). An unneeded `return` put
+    in that file fails this step's command on Windows (run 2026-12-30). rustdoc still runs on Linux only.
   - *pnpm is installed as `pnpm@10`*: pnpm 11 defaults `strictDepBuilds` to true and turns the skipped
     `esbuild` / `@swc/core` lifecycle scripts into `ERR_PNPM_IGNORED_BUILDS`.
   - *`web`* consumes the **published** `justerm-wasm-decode`, so it needs no Rust. Its tsup step
