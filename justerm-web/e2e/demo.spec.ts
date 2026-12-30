@@ -4191,6 +4191,68 @@ test.describe("links (#934)", () => {
     expect((await probe(page)).told).toEqual([OSC8, null, URL, null, OSC8, null]);
   });
 
+  test("a drag off a link ends its hover while the button is still held, and no later frame brings it back (#1129)", async ({
+    page,
+  }) => {
+    await still(page);
+    const on = await cell(page, 1, 14);
+    const beside = await cell(page, 1, 16);
+    await page.mouse.move(on.x, on.y);
+    await expect.poll(async () => (await probe(page)).told).toEqual([OSC8]);
+
+    await page.mouse.down();
+    await page.mouse.move(beside.x, beside.y, { steps: 4 });
+    await expect.poll(async () => (await probe(page)).told).toEqual([OSC8, null]);
+    const during = await probe(page);
+    expect(during.hover).toEqual([]);
+    expect(during.cursor).toBe("text");
+
+    // Frames drawn after the release do not bring it back at the cell the drag left.
+    await page.mouse.up();
+    await page.evaluate(() => window.__output!(true));
+    await page.waitForTimeout(300);
+    await page.evaluate(() => window.__output!(false));
+    expect((await probe(page)).told).toEqual([OSC8, null]);
+  });
+
+  test("a right button released over a held left one opens no link, and the left release does (#1129)", async ({ page }) => {
+    await still(page);
+    const on = await cell(page, 1, 14);
+    await page.mouse.move(on.x, on.y);
+
+    await page.mouse.down();
+    await page.mouse.down({ button: "right" });
+    await page.mouse.up({ button: "right" });
+    await page.waitForTimeout(200);
+    expect((await probe(page)).opens).toEqual([]);
+    await page.mouse.up();
+
+    await expect.poll(async () => (await probe(page)).opens).toEqual([OSC8]);
+  });
+
+  test("Shift with a double click on a link opens it once and leaves the selection (#1129)", async ({ page }) => {
+    await still(page);
+    const selection = () => page.evaluate(() => window.__selectionProbe!());
+    const from = await cell(page, 6, 1);
+    const to = await cell(page, 6, 9);
+    const on = await cell(page, 2, 14);
+    await page.mouse.move(from.x, from.y);
+    await page.mouse.down();
+    await page.mouse.move(to.x, to.y, { steps: 4 });
+    await page.mouse.up();
+    await expect.poll(async () => (await selection()).primary).not.toBe("");
+    const selected = await selection();
+
+    await page.keyboard.down("Shift");
+    await page.mouse.dblclick(on.x, on.y);
+    await page.keyboard.up("Shift");
+
+    await expect.poll(async () => (await probe(page)).opens).toEqual([OSC8]);
+    await page.waitForTimeout(200);
+    expect((await probe(page)).opens).toEqual([OSC8]);
+    expect(await selection()).toEqual(selected);
+  });
+
   test("Shift with a click on a link opens it and leaves the selection, and a Shift drag from it selects (#1129)", async ({
     page,
   }) => {

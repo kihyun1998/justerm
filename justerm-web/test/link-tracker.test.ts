@@ -547,6 +547,7 @@ describe("LinkTracker — telling the consumer which link is hovered (#1129)", (
     t.pointer([0, 1], ev());
 
     t.applyFrame(frame(1, { 0: { text: "gone" } }));
+    t.announce();
 
     expect(told.slice(1)).toEqual(["leave"]);
   });

@@ -138,7 +138,9 @@ export interface TerminalOptions {
    * the renderer's `setLinkHover`; {@link import("./links").LinkOptions.onHover} tells you which.
    *
    * A click with Shift held opens the link and leaves the selection as it was, so you can give it a
-   * meaning of its own in `onActivate`. A drag that starts on a link selects, with Shift or without.
+   * meaning of its own in `onActivate`. So does a double click, which opens it once; without Shift its
+   * second press selects the word. A drag that starts on a link selects, with Shift or without, and
+   * ends the hover once the pointer leaves the pressed cell.
    *
    * Needs {@link element} and a renderer that exposes `cellFlags`; without either, links are inert.
    */

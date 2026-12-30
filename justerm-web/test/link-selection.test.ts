@@ -1,8 +1,10 @@
 import { describe, expect, it } from "vitest";
 import { MouseEvents, type CellGeometry } from "../src/input";
 import { LinkTracker } from "../src/link-tracker";
+import type { LinkPort, LogicalLine } from "../src/links";
 import { PointerRouter, type PointerEventLike } from "../src/pointer";
 import { SelectionController, StubSelectionPort } from "../src/selection";
+import type { DecodedFrame } from "../src/types";
 import { COLS, F, frame, ROWS } from "./fixtures/link-frame";
 import { at, GEOM, shift } from "./fixtures/pointer-event";
 
@@ -12,19 +14,28 @@ const URI = "http://a.io";
 
 /** The widget's own router, selection and links over one screen: a link on row 0, columns 0..3
  * (`docs`), plain text on rows 1 and 2. */
-function rig(opts: { mask?: number; activates?: (ev: { ctrlKey: boolean }) => boolean } = {}) {
+function rig(opts: { mask?: number; activates?: (ev: { ctrlKey: boolean }) => boolean; port?: LinkPort } = {}) {
   const port = new StubSelectionPort();
   const primary: string[] = [];
   const opened: string[] = [];
+  /** What the consumer's hover hooks heard, and what the widget draws: a URI, or "leave". */
+  const told: string[] = [];
+  const shown: string[] = [];
   const selection = new SelectionController(port, () => BOX, {
     getRows: () => ROWS,
     onPrimarySelection: (text) => primary.push(text),
   });
   const links = new LinkTracker({
     flagBits: F,
-    options: { onActivate: (uri) => opened.push(uri), ...(opts.activates ? { activates: opts.activates } : {}) },
-    onHover: () => {},
-    onLeave: () => {},
+    options: {
+      onActivate: (uri) => opened.push(uri),
+      onHover: (uri) => told.push(uri),
+      onLeave: () => told.push("leave"),
+      ...(opts.activates ? { activates: opts.activates } : {}),
+      ...(opts.port ? { port: opts.port } : {}),
+    },
+    onHover: (link) => shown.push(link.uri),
+    onLeave: () => shown.push("leave"),
     inFrame: () => false,
   });
   links.applyFrame(frame(0, { 0: { text: "docs", link: 1 }, 1: { text: "plain" }, 2: { text: "more" } }, [URI]));
@@ -36,6 +47,12 @@ function rig(opts: { mask?: number; activates?: (ev: { ctrlKey: boolean }) => bo
     links,
     setTicking: () => {},
   });
+  /** A frame as `Terminal` feeds one: the links, the hover's question again, then the hooks. */
+  const feed = (f: DecodedFrame): void => {
+    links.applyFrame(f);
+    router.refresh();
+    links.announce();
+  };
   const click = (down: PointerEventLike): void => {
     router.down(down);
     router.up({ ...down, buttons: 0 });
@@ -47,7 +64,7 @@ function rig(opts: { mask?: number; activates?: (ev: { ctrlKey: boolean }) => bo
     selection.mouseUp(at(3, 2));
     port.calls.length = 0;
   };
-  return { router, links, selection, port, primary, opened, click, selectText };
+  return { router, links, selection, port, primary, opened, told, shown, feed, click, selectText };
 }
 
 describe("Shift and a click on a link (#1129)", () => {
@@ -195,5 +212,160 @@ describe("what a press on a link still does as before (#1129)", () => {
 
     expect(opened).toEqual([URI]);
     expect(port.calls).toEqual([{ kind: "begin", row: 0, col: 1, side: "left", ty: "char" }]);
+  });
+});
+
+describe("another button released while the primary one is held on a link (#1129)", () => {
+  it.each([
+    ["without Shift", at],
+    ["with Shift", shift],
+  ])("opens nothing, and the primary release still does, %s", (_name, ev) => {
+    const { router, opened } = rig();
+
+    router.down(ev(1, 0, { buttons: 1 }));
+    router.down(ev(1, 0, { button: 2, buttons: 3 }));
+    router.up(ev(1, 0, { button: 2, buttons: 1 }));
+    expect(opened).toEqual([]);
+    router.up(ev(1, 0, { buttons: 0 }));
+
+    expect(opened).toEqual([URI]);
+  });
+
+  it("leaves a selection drag running", () => {
+    const { router, port, opened } = rig();
+
+    router.down(at(1, 0, { buttons: 1 }));
+    router.move(at(3, 0, { buttons: 1 }));
+    router.down(at(3, 0, { button: 2, buttons: 3 }));
+    router.up(at(3, 0, { button: 2, buttons: 1 }));
+    router.move(at(4, 1, { buttons: 1 }));
+
+    expect(opened).toEqual([]);
+    expect(port.calls.at(-1)).toEqual({ kind: "extend", row: 1, col: 4, side: "left" });
+  });
+
+  it("opens nothing even where the primary release never arrived", () => {
+    const { router, opened } = rig();
+
+    router.down(at(1, 0, { buttons: 1 }));
+    router.down(at(1, 0, { button: 2, buttons: 2 }));
+    router.up(at(1, 0, { button: 2, buttons: 0 }));
+
+    expect(router.active).toBe(false);
+    expect(opened).toEqual([]);
+  });
+});
+
+describe("a double click on a link (#1129)", () => {
+  it.each([
+    ["", 0],
+    [" over an application that tracks presses", TRACKING],
+  ])("with Shift opens it once and leaves the selection as it was%s", (_where, mask) => {
+    const { click, port, opened, selectText } = rig({ mask });
+    selectText();
+
+    click(shift(1, 0));
+    click(shift(1, 0, { detail: 2 }));
+    click(shift(1, 0, { detail: 3 }));
+
+    expect(opened).toEqual([URI]);
+    expect(port.calls).toEqual([]);
+  });
+
+  it("with Shift, dragged off the cell by its second press, begins a word selection there", () => {
+    const { router, click, port, opened, selectText } = rig({ mask: TRACKING });
+    selectText();
+    click(shift(1, 0));
+
+    router.down(shift(1, 0, { detail: 2 }));
+    router.move(shift(3, 0));
+    router.up(shift(3, 0, { buttons: 0 }));
+
+    expect(opened).toEqual([URI]);
+    expect(port.calls).toEqual([
+      { kind: "begin", row: 0, col: 1, side: "left", ty: "word" },
+      { kind: "extend", row: 0, col: 3, side: "left" },
+    ]);
+  });
+
+  it("without Shift opens it once and selects the word", () => {
+    const { click, port, opened } = rig();
+
+    click(at(1, 0));
+    click(at(1, 0, { detail: 2 }));
+
+    expect(opened).toEqual([URI]);
+    expect(port.calls.at(-1)).toEqual({ kind: "begin", row: 0, col: 1, side: "left", ty: "word" });
+  });
+
+  it("keeps the hover while its second press shakes inside the cell", () => {
+    const { router, click, told } = rig();
+    router.hover(at(1, 0));
+    click(at(1, 0));
+
+    router.down(at(1, 0, { detail: 2 }));
+    router.move(at(1, 0, { clientX: 17, buttons: 1 }));
+    expect(told).toEqual([URI]);
+    router.move(at(2, 0, { buttons: 1 }));
+
+    expect(told).toEqual([URI, "leave"]);
+  });
+});
+
+describe("a drag that starts on a link ends its hover (#1129)", () => {
+  const held = { buttons: 1 };
+
+  it.each([
+    ["without Shift", at],
+    ["with Shift", shift],
+  ])("once the pointer leaves the pressed cell, %s", (_name, ev) => {
+    const { router, told, shown } = rig();
+    router.hover(ev(1, 0, { buttons: 0 }));
+
+    router.down(ev(1, 0, held));
+    router.move(ev(1, 0, { ...held, clientX: 17 }));
+    expect(told).toEqual([URI]);
+    router.move(ev(2, 0, held));
+
+    expect(told).toEqual([URI, "leave"]);
+    expect(shown).toEqual([URI, "leave"]);
+  });
+
+  it("no frame brings it back, during the drag or after its release; the next motion over a link does", () => {
+    const { router, told, shown, feed } = rig();
+    router.hover(at(1, 0));
+    router.down(at(1, 0, held));
+    router.move(at(4, 1, held));
+
+    feed(frame(1, { 2: { text: "tick" } }));
+    router.move(at(2, 0, held));
+    feed(frame(1, { 2: { text: "tock" } }));
+    router.up(at(4, 1));
+    feed(frame(1, { 2: { text: "tick" } }));
+    expect(told).toEqual([URI, "leave"]);
+    expect(shown).toEqual([URI, "leave"]);
+    router.hover(at(3, 0));
+
+    expect(told).toEqual([URI, "leave", URI]);
+  });
+
+  it("a port answer that lands during the drag begins no hover", async () => {
+    const text = "see http://b.io";
+    let answer!: (line: LogicalLine) => void;
+    const { router, told, shown, feed } = rig({ port: { lineAt: () => new Promise((resolve) => (answer = resolve)) } });
+    feed(frame(1, { 1: { text } }));
+    router.hover(at(6, 1));
+    router.down(at(6, 1, held));
+    router.move(at(8, 1, held));
+
+    answer({ text, cells: [...text].map((_, col) => [1, col] as [number, number]) });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(told).toEqual([]);
+    expect(shown).toEqual([]);
+    router.up(at(8, 1));
+    router.hover(at(9, 1));
+
+    expect(told).toEqual(["http://b.io"]);
   });
 });

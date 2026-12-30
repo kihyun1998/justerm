@@ -173,6 +173,42 @@ describe("PointerRouter — the gesture a local press starts", () => {
     expect(local!.calls).toEqual(["down(0,1,plain)", "move", "up"]);
   });
 
+  it("goes on past another button's release while the primary one is held", () => {
+    const { router, local, ticking } = rig(0);
+
+    router.down(at(5, 3, { buttons: 1 }));
+    router.down(at(5, 3, { button: 2, buttons: 3 }));
+    router.up(at(5, 3, { button: 2, buttons: 1 }));
+    expect(router.active).toBe(true);
+    router.move(at(6, 3, { buttons: 1 }));
+    router.up(at(6, 3));
+
+    expect(router.active).toBe(false);
+    expect(local!.calls).toEqual(["down(0,1,plain)", "down(2,1,plain)", "move", "up"]);
+    expect(ticking).toEqual([true, false]);
+  });
+
+  it("ends at its own release, even one whose `buttons` still lists it", () => {
+    const { router, local } = rig(0);
+
+    router.down(at(5, 3, { buttons: 1 }));
+    router.up(at(5, 3, { buttons: 1 }));
+
+    expect(router.active).toBe(false);
+    expect(local!.calls).toEqual(["down(0,1,plain)", "up"]);
+  });
+
+  it("ends at another button's release when its own never arrived", () => {
+    const { router, local, ticking } = rig(0);
+
+    router.down(at(5, 3, { buttons: 1 }));
+    router.up(at(6, 3, { button: 2, buttons: 0 }));
+
+    expect(router.active).toBe(false);
+    expect(local!.calls).toEqual(["down(0,1,plain)", "up"]);
+    expect(ticking).toEqual([true, false]);
+  });
+
   it("gives a non-primary press to the local handler without arming a drag", () => {
     const { router, local, ticking } = rig(0);
 
@@ -327,13 +363,13 @@ describe("PointerRouter — links (#934)", () => {
     expect(links!.calls).toEqual([]);
   });
 
-  it("a double click presses no link, so the second click cannot open it again", () => {
+  it("a double click's second release names no cell, so it cannot open the link again", () => {
     const { router, links } = rig(0, { links: true });
 
     router.down(at(5, 3, { detail: 2 }));
     router.up(at(5, 3));
 
-    expect(links!.calls).toEqual(["press(none)", "release(3,5)"]);
+    expect(links!.calls).toEqual(["press(3,5)", "release(none)"]);
   });
 
   it("a non-primary press presses no link", () => {
@@ -359,13 +395,25 @@ describe("PointerRouter — links (#934)", () => {
     expect(seen).toEqual([true]);
   });
 
-  it("hands a local press's motion to the links, so a drag can end the click", () => {
+  it("hands a local press's motion to the links, so a drag can end the click and the hover", () => {
     const { router, links } = rig(0, { links: true });
 
     router.down(at(5, 3));
     router.move(at(6, 3, { buttons: 1 }));
 
-    expect(links!.calls).toEqual(["press(3,5)", "drag(3,6)"]);
+    expect(links!.calls).toEqual(["press(3,5)", "drag(3,6)", "pointer(none)"]);
+  });
+
+  it("ends the hover after the local handler has the motion: the hook it calls may dispose the widget", () => {
+    const { router, local, links, ticking } = rig(0, { links: true });
+    links!.link = "3,5";
+    let before: unknown;
+    links!.pointer = () => (before = { calls: [...local!.calls], ticking: [...ticking] });
+
+    router.down(shift(5, 3));
+    router.move(shift(6, 3));
+
+    expect(before).toEqual({ calls: ["down(0,1,plain)", "move"], ticking: [true] });
   });
 
   it("asks the last hover's question again when a frame changes the mask", () => {
@@ -543,7 +591,7 @@ describe("PointerRouter — a Shift press on a live link (#1129)", () => {
     router.move(shift(6, 3));
     router.up(shift(6, 3, { buttons: 0 }));
 
-    expect(links!.calls).toEqual(["press(3,5)", "drag(3,6)", "release(3,6)"]);
+    expect(links!.calls).toEqual(["press(3,5)", "drag(3,6)", "pointer(none)", "release(3,6)"]);
     expect(ticking).toEqual([]);
   });
 });

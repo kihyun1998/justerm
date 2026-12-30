@@ -3907,3 +3907,17 @@ macOS there is no Meta+V paste binding to gain (Blink binds the Ctrl chords ther
 widening would only take Super away from applications. In kitty mode justerm leaves the same keys,
 where xterm.js encodes them. The issue's first reading — that xterm.js leaves Cmd-only keys on a Mac —
 was drawn from `:361` alone, a correct citation with a wrong conclusion (rule 3).
+
+## Shift and a press on a link — all three act on the selection at the press (#1129, verified 2026-12-30)
+
+| Fact | Reference | Site |
+|---|---|---|
+| With selection enabled, a primary press with Shift moves the selection's end to the pressed cell where a selection has a start (`_handleIncrementalClick`), in the press handler. That file asks the linkifier in one place, not on this path (`:346`, the word under the cursor) | xterm.js | `src/browser/services/SelectionService.ts:486-487`, `:531-535` @ `699f553` |
+| The linkifier's own press handler only remembers the hovered link; its release handler opens it | xterm.js | `src/browser/Linkifier.ts:216-218`, `:220-233` @ `699f553` |
+| A single left press clears the selection and starts a new empty one, with Shift or without: the press handler reads Shift only to take the press from an application in mouse mode. A press that cleared a non-empty selection sets `block_hint_launcher`, and then its release opens no link | alacritty | `alacritty/src/input/mod.rs:619`, `:665-677`; `alacritty/src/event.rs:1234-1237` @ `852e971` |
+| A left press with Shift, after an earlier click and with a selection, runs the pointer-motion handler at the press, which continues the selection, and returns; being over a link does not stop it. Within `mouse_interval` of that click it does not, and goes on as an ordinary press | ghostty | `src/Surface.zig:3800-3826`, `:4639-4700` @ `e6e26e1` |
+| A link opens at the left button's release, where the press did not become a drag | ghostty | `src/Surface.zig:3829`, `:3883-3892` @ `e6e26e1` |
+
+So none of the three holds a Shift press back until it is known to be a click. The C xterm was not
+read for this. The files were read raw at the pins, `../.refs` not being on the machine; each one's git
+blob hash matched the pinned commit's.

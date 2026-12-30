@@ -234,7 +234,10 @@ From the source and the dated calls below.
   - **The gesture is followed on `window`** only while one is live, and a reported gesture ends when no
     button is held. Bare motion is listened for on `element` and never while a gesture is live, so a
     drag is not reported twice. A reported gesture whose release never arrived ends at the next
-    buttonless move, or at a press with no other button held.
+    buttonless move, or at a press with no other button held. A local one ends at the release of the
+    primary button that pressed (#1129), whatever else is pressed meanwhile. Where that release never
+    arrived, it ends at the next release of any button that finds the primary one no longer held
+    (`buttons`), which opens no link, and the next primary press starts afresh.
   - **The DOM back/forward buttons (3/4) are not reported.** The DOM→intent map names left, middle and
     right only, so they arrive as `null`, and `PointerRouter` refuses a buttonless press or release —
     core would encode it as code 3, the legacy *release*. The intent type and core do have

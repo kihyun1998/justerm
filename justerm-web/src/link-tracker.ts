@@ -111,7 +111,6 @@ export class LinkTracker {
       this.check();
       this.refresh();
     }
-    this.announce();
   }
 
   /** The pointer is over viewport cell `cell`, or over no cell whose press would act locally.

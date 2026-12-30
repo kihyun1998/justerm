@@ -125,10 +125,10 @@ export interface LinkOptions {
    */
   onHover?(uri: string, ev: MouseEventLike): void;
   /**
-   * The hover {@link onHover} announced ended: the pointer left the link, a frame removed or moved it,
-   * a press there would now go to the application, {@link activates} answered no, or the widget was
-   * disposed. Called once per `onHover`, and before the next one when the pointer goes from one link
-   * to another.
+   * The hover {@link onHover} announced ended: the pointer left the link, a drag that started on it
+   * left the pressed cell, a frame removed or moved it, a press there would now go to the application,
+   * {@link activates} answered no, or the widget was disposed. Called once per `onHover`, and before
+   * the next one when the pointer goes from one link to another.
    */
   onLeave?(): void;
   /** Where plain-text URL detection reads its text. Omit it and only OSC 8 links are live. */

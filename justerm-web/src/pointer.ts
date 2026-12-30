@@ -23,14 +23,17 @@ export interface PointerEventLike extends MouseEventLike {
 /**
  * The local half of a press — the shape {@link import("./selection").SelectionController} has.
  *
- * With `TerminalOptions.links` wired, a Shift press on a link a click would open is held back: it
- * arrives here once the pointer leaves the pressed cell, just before that motion, and never when it is
- * released on the cell it pressed. No {@link LocalPointer.tick} comes while it is held.
+ * With `TerminalOptions.links` wired, a Shift press on a link a click would open is held back, each
+ * press of a double click included: it arrives here once the pointer leaves the pressed cell, just
+ * before that motion, and never when it is released on the cell it pressed. No
+ * {@link LocalPointer.tick} comes while it is held.
  */
 export interface LocalPointer {
   /** `forced`: the press is local only because Shift overrode an application that tracks presses. */
   mouseDown(ev: MouseEventLike, detail: number, forced?: boolean): void;
   mouseMove(ev: MouseEventLike): void;
+  /** The press ended: at the release of its button, and never at another button's while that one is
+   * held. Where its own release never arrived, `ev` is the later event that showed it. */
   mouseUp(ev: MouseEventLike): void;
   tick(): void;
   /** Drop the selection because the user typed (#913). Optional: a consumer on the older shape
@@ -44,12 +47,11 @@ export interface LinkPointer {
   /** A buttonless pointer is over `cell`; `undefined` also when a press there would not stay local.
    * `ev` is the motion, for its modifiers. */
   pointer(cell: readonly [number, number] | undefined, ev?: MouseEventLike): void;
-  /** A single primary press that stays local; `undefined` for one that can press no link. Returns
-   * whether it pressed one that its release on the same cell would open. */
+  /** A primary press that stays local. Returns whether it pressed a link a click would open. */
   press(cell: readonly [number, number] | undefined, ev: MouseEventLike): boolean;
   /** That press's pointer moved to `cell`. Returns whether it has stayed on the pressed cell. */
   drag(cell: readonly [number, number] | undefined): boolean;
-  /** The release of a local primary press. */
+  /** The release of a local primary press; `undefined` also for one that opens no link. */
   release(cell: readonly [number, number] | undefined, ev: MouseEventLike): void;
 }
 
@@ -66,6 +68,7 @@ function cellAt(ev: MouseEventLike, geom: CellGeometry | undefined): readonly [n
 interface LocalPress {
   ev: PointerEventLike;
   forced: boolean;
+  held: boolean;
 }
 
 /** What a {@link PointerRouter} reads and drives. */
@@ -101,7 +104,7 @@ export interface PointerRouterDeps {
  */
 export class PointerRouter {
   private gesture: "none" | "app" | "local" = "none";
-  private held: LocalPress | undefined;
+  private press: LocalPress | undefined;
   /** The last buttonless motion over the element, until the pointer leaves it. */
   private lastHover: MouseEventLike | undefined;
 
@@ -123,18 +126,17 @@ export class PointerRouter {
     }
     const { local, links } = this.deps;
     if (!local && !links) return false;
-    const press = { ev, forced: (this.deps.mask() & MouseEvents.Down) !== 0 };
+    const forced = (this.deps.mask() & MouseEvents.Down) !== 0;
     if (ev.button !== 0) {
-      local?.mouseDown(ev, ev.detail, press.forced);
+      local?.mouseDown(ev, ev.detail, forced);
       return true;
     }
-    // A double click's second press is a word selection, so it presses no link.
-    const onLink = links?.press(ev.detail === 1 ? cellAt(ev, this.deps.getGeometry()) : undefined, ev) ?? false;
-    const hold = onLink && ev.shiftKey;
-    if (hold && this.gesture === "local" && !this.held) this.endLocal(ev);
+    const onLink = links?.press(cellAt(ev, this.deps.getGeometry()), ev) ?? false;
+    const held = onLink && ev.shiftKey;
+    if (held && this.press && !this.press.held) this.endLocal(ev);
     this.gesture = "local";
-    this.held = hold ? press : undefined;
-    if (!hold) this.beginLocal(press);
+    this.press = { ev, forced, held };
+    if (!held) this.beginLocal(this.press);
     return true;
   }
 
@@ -152,21 +154,23 @@ export class PointerRouter {
     local.mouseUp(ev);
   }
 
-  private followPress(ev: MouseEventLike): boolean {
+  private followPress(press: LocalPress, ev: MouseEventLike): boolean {
     const geom = this.deps.getGeometry();
     const onCell = this.deps.links?.drag(cellAt(ev, geom)) ?? false;
-    const press = this.held;
-    if (!press) return true;
-    if (onCell || !geom) return false;
-    this.held = undefined;
-    this.beginLocal(press);
-    return true;
+    if (press.held && geom && !onCell) {
+      press.held = false;
+      this.beginLocal(press);
+    }
+    return onCell;
   }
 
   /** Motion during a gesture. */
   move(ev: MouseEventLike): void {
-    if (this.gesture === "local") {
-      if (this.followPress(ev)) this.deps.local?.mouseMove(ev);
+    const press = this.press;
+    if (press) {
+      const onCell = this.followPress(press, ev);
+      if (!press.held) this.deps.local?.mouseMove(ev);
+      if (!onCell) this.leave();
       return;
     }
     if (this.gesture !== "app") return;
@@ -205,11 +209,16 @@ export class PointerRouter {
 
   /** A release during a gesture. */
   up(ev: MouseEventLike): void {
-    if (this.gesture === "local") {
+    const press = this.press;
+    if (press) {
+      const own = ev.button === press.ev.button;
+      if (!own && (ev.buttons & buttonBit(press.ev.button)) !== 0) return;
       this.gesture = "none";
-      if (!this.held || this.followPress(ev)) this.endLocal(ev);
-      this.held = undefined;
-      this.deps.links?.release(cellAt(ev, this.deps.getGeometry()), ev);
+      this.press = undefined;
+      if (press.held) this.followPress(press, ev);
+      if (!press.held) this.endLocal(ev);
+      const opens = own && press.ev.detail === 1;
+      this.deps.links?.release(opens ? cellAt(ev, this.deps.getGeometry()) : undefined, ev);
       return;
     }
     if (this.gesture !== "app") return;

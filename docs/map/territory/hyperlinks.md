@@ -43,9 +43,20 @@ of its own and says on hover where the link opens:
 - **The consumer hears of a hover through two `LinkOptions` hooks**, `onHover(uri, ev)` and
   `onLeave()`, which follow every way the widget ends one, disposal on a link included.
 - **A Shift press on a live link is the link's alone until the pointer leaves the pressed cell**, the
-  forced press over a tracking application included. None of xterm.js, alacritty or ghostty holds a
-  Shift press back from the selection, so this half has no prior art. Left alone: a click on a link
-  *without* Shift still begins a selection, and Shift pressed under a resting pointer announces nothing.
+  forced press over a tracking application included. This half has no prior art
+  ([what the references do](../../agents/reference-facts.md#shift-and-a-press-on-a-link--all-three-act-on-the-selection-at-the-press-1129-verified-2026-12-30)).
+  Left alone: a click on a link *without* Shift still begins a selection, and Shift pressed under a
+  resting pointer announces nothing.
+
+Three more on #1129 the same day, the maintainer's picks from what its check pass had left unfixed:
+
+- **Shift with a double click on a live link leaves the selection too**: its second press is held like
+  the first and opens nothing. Before, it extended the selection. Without Shift the second press still
+  selects the word.
+- **A drag that starts on a link ends its hover** once the pointer leaves the pressed cell, underline,
+  cursor and hook together (over writing the lingering hover into the `onLeave` doc).
+- **Only the release of the button that pressed ends a local press**, so another button's neither opens
+  the link nor ends a selection drag.
 
 Adjacent, not governing:
 
@@ -138,8 +149,9 @@ the widget half from #934's derivations.
   Linkifier activates under mouse tracking too: a press the application takes never opens a link.
 - **A click is press and release on the same cell of one link.** Leaving the pressed cell makes the
   gesture a selection, so dragging to copy a URL does not open it. A double click's first press still
-  opens, as in every reference. Its second press is a word selection and presses no link, so with Shift
-  held it extends the selection.
+  opens, as in every reference. Its later presses open nothing: `PointerRouter.up` names no cell to
+  `LinkPointer.release` for them. They still press the link, so that one with Shift is held like the
+  first and a drag knows the cell it started on; without Shift the second is the word selection at once.
 - **The link is asked before the selection, and its answer decides a Shift press** (#1129).
   `LinkPointer.press` returns whether it pressed a live link; `PointerRouter` then holds the press and
   gives it to the selection, as the event and the `forced` it was pressed with, at the first measured
@@ -147,6 +159,12 @@ the widget half from #934's derivations.
   meanwhile and nothing opens, since the user aimed at a link and a selection they did not ask to change
   is the worse outcome. A held press first ends an earlier local drag whose release never arrived:
   nothing of the held click reaches the selection, so that drag's tick and `dragging` would outlive it.
+- **Leaving the pressed cell takes the same path as leaving the element** (#1129): `PointerRouter.move`
+  calls `leave`, which also forgets the last hover. A frame or a port answer re-resolves the hover at the
+  last cell it was given, and `refresh` repeats the last hover after the release, so ending the hover
+  alone would let either bring it back at the cell the drag left. It returns with the next buttonless
+  motion. It comes after the selection has the motion, because the consumer's `onLeave` may dispose the
+  widget and a tick started after that would never be stopped.
 - **The consumer's hover hooks run after the frame is presented, never inside it** (#1129).
   `LinkTracker.announce` compares what the consumer was last told (`told`) with what stands (`hovered`),
   does nothing while `inFrame` answers yes, and `Terminal` calls it last in the frame path. Either hook
@@ -188,7 +206,7 @@ the widget half from #934's derivations.
 - `justerm-web/src/link-tracker.ts` — `LinkTracker`, `hoverSpans`
 - `justerm-web/src/cell-mirror.ts` — `CellMirror`'s `osc8Links`, the per-cell URI column
 - `justerm-web/src/pointer.ts` — `pressGoesToApp`, `cellAt`, `LinkPointer`, `PointerRouterDeps`,
-  `PointerRouter`'s `held` / `followPress`
+  `PointerRouter`'s `press` / `followPress` / `leave`
 - `justerm-web/test/link-selection.test.ts` — the router, the selection and the links together
 - `justerm-renderer/src/frame.rs` — `pack_instances`; `overlay.rs` — `Overlay::is_link_hovered`; `webgl/grid_state.rs` — `set_link_hover`
 
@@ -203,6 +221,8 @@ the widget half from #934's derivations.
   — the three readings that go wrong.
 - [Per-cell payload length](../../agents/reference-facts.md#per-cell-payload-length--three-of-four-leave-a-cluster-unbounded-the-binding-one-caps-it-and-a-uri-is-a-different-answer-621-verified-2026-07-29-xterm-row-added-867-2026-09-08)
   — the URI axis behind `MAX_LINK_URI`.
+- [Shift and a press on a link](../../agents/reference-facts.md#shift-and-a-press-on-a-link--all-three-act-on-the-selection-at-the-press-1129-verified-2026-12-30)
+  — what each does to the selection at that press.
 
 Still unpinned: the `HAS_EXTENDED` claim is a statement about another implementation's bit layout,
 held in a `cell.rs` comment with no row.
@@ -256,8 +276,6 @@ held in a `cell.rs` comment with no row.
   scrolls between the press and the pointer leaving the cell, a selection it *begins* is anchored on
   what the cell shows by then; before #1129 the anchor was set at the press and moved with the text. An
   *extend* is unaffected, since the motion that hands it over moves the same end again.
-- **The release of any button ends a local press** (measured on c626c91 and unchanged by #1129): with
-  the left button held on a link, a right button's release opens it.
 - **A widget with a11y wired keeps two viewport mirrors**, each applying every frame.
 - **Detection is viewport-only by construction.** A URL entirely in scrollback is never detected — a
   limitation no published document states.
