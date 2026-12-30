@@ -30,6 +30,10 @@ export function dragStillHeld(buttons: number): boolean {
   return (buttons & 1) === 1;
 }
 
+export function endsThumbDrag(button: number, buttons: number): boolean {
+  return startsThumbDrag(button) || !dragStillHeld(buttons);
+}
+
 /**
  * The thumb's CSS `background-color` for a state (#926): a custom property per state, each falling back to
  * the previous state's, and `rest` to the default thumb colour.
@@ -217,7 +221,7 @@ export class Scrollbar {
   /** Whether the pointer is on the thumb (`mouseenter` / `mouseleave`). */
   private hovered = false;
   private readonly onMove: (e: globalThis.MouseEvent) => void;
-  private readonly onUp: () => void;
+  private readonly onUp: (e: globalThis.MouseEvent) => void;
 
   constructor(
     parent: HTMLElement,
@@ -258,16 +262,13 @@ export class Scrollbar {
 
     this.onMove = (e) => {
       if (!dragStillHeld(e.buttons)) {
-        this.onUp();
+        this.endDrag();
         return;
       }
       this.dragTo(e.clientY);
     };
-    this.onUp = () => {
-      this.dragging = false;
-      this.paintThumb();
-      window.removeEventListener("mousemove", this.onMove);
-      window.removeEventListener("mouseup", this.onUp);
+    this.onUp = (e) => {
+      if (endsThumbDrag(e.button, e.buttons)) this.endDrag();
     };
     this.thumb.addEventListener("mousedown", (e) => {
       if (!startsThumbDrag(e.button)) return;
@@ -285,6 +286,13 @@ export class Scrollbar {
       this.hovered = false;
       this.paintThumb();
     });
+  }
+
+  private endDrag(): void {
+    this.dragging = false;
+    this.paintThumb();
+    window.removeEventListener("mousemove", this.onMove);
+    window.removeEventListener("mouseup", this.onUp);
   }
 
   /** Write the thumb's background for its current {@link thumbState}. */
@@ -378,7 +386,7 @@ export class Scrollbar {
     if (!this.dragging) return;
     const ratio = dragTrackRatio(clientY, this.track.getBoundingClientRect());
     // No box, no request. Deliberately NOT ending the drag: hiding a pane is reversible since
-    // #801, the button is still down, and `mouseup` on `window` still ends it — so a pane shown
+    // #801, the button is still down, and its `mouseup` on `window` still ends it — so a pane shown
     // again mid-drag resumes following the pointer instead of silently going dead. While it is
     // hidden the drag is *inert*, not continuing: VS Code's scrollbar keeps scrolling through a
     // hide because it clones its state at pointerdown and never re-reads a box, and that is the
@@ -393,7 +401,7 @@ export class Scrollbar {
   }
 
   dispose(): void {
-    this.onUp();
+    this.endDrag();
     this.track.remove();
   }
 }

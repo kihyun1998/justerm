@@ -3,6 +3,7 @@ import {
   dragStillHeld,
   dragToDisplayOffset,
   dragTrackRatio,
+  endsThumbDrag,
   rulerMarkHeightPx,
   scrollbarMetrics,
   startsThumbDrag,
@@ -33,6 +34,21 @@ describe("thumb drag buttons (#926)", () => {
     // A release the page never received: the pointer moves with no button held.
     expect(dragStillHeld(0)).toBe(false);
     expect(dragStillHeld(2)).toBe(false);
+  });
+
+  it("keeps a drag past another button's release while the primary one is down (#1129)", () => {
+    expect(endsThumbDrag(2, 1)).toBe(false);
+    expect(endsThumbDrag(1, 1 | 2)).toBe(false);
+  });
+
+  it("ends a drag at the primary button's release, whatever `buttons` lists (#1129)", () => {
+    expect(endsThumbDrag(0, 0)).toBe(true);
+    expect(endsThumbDrag(0, 2)).toBe(true);
+    expect(endsThumbDrag(0, 1)).toBe(true);
+  });
+
+  it("ends a drag at another button's release when the primary one's never arrived (#1129)", () => {
+    expect(endsThumbDrag(2, 0)).toBe(true);
   });
 });
 

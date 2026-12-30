@@ -3599,6 +3599,41 @@ test("the scrollbar thumb takes its colour from its pane's custom properties, pe
   await page.evaluate(() => window.__thumbThemeProbe!.unmount());
 });
 
+test("a scrollbar thumb drag goes on past another button's release (#1129)", async ({ page }) => {
+  const { x, y } = (await page.evaluate(() => window.__thumbThemeProbe!.mount())).all;
+  const read = async () => (await page.evaluate(() => window.__thumbThemeProbe!.read())).all;
+  const HOVER = "rgb(0, 255, 0)";
+  const ACTIVE = "rgb(0, 0, 255)";
+
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.mouse.move(x, y - 5);
+  const dragged = await read();
+  expect(dragged.scrollRequests, "the drag scrolls at all").toBeGreaterThan(0);
+
+  await page.mouse.down({ button: "right" });
+  await page.mouse.up({ button: "right" });
+  expect((await read()).color, "a right release leaves the drag held").toBe(ACTIVE);
+  await page.mouse.move(x, y - 10);
+  const after = await read();
+  expect(after.scrollRequests, "the drag still follows the pointer").toBeGreaterThan(dragged.scrollRequests);
+
+  await page.mouse.up();
+  expect((await read()).color, "the primary release ends it, before any move").toBe(HOVER);
+  await page.mouse.move(x, y - 5);
+  expect((await read()).scrollRequests, "a move after it scrolls nothing").toBe(after.scrollRequests);
+
+  await page.mouse.down();
+  expect((await read()).color).toBe(ACTIVE);
+  await page.evaluate(() =>
+    window.dispatchEvent(new MouseEvent("mouseup", { button: 2, buttons: 0, bubbles: true })),
+  );
+  expect((await read()).color, "a right release after a primary one that never arrived ends the drag").toBe(HOVER);
+  await page.mouse.up();
+
+  await page.evaluate(() => window.__thumbThemeProbe!.unmount());
+});
+
 /**
  * #819 (#815 site 4) — a selection drag that outlives its element's box.
  *

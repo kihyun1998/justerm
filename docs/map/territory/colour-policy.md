@@ -173,11 +173,12 @@ colour gets it in every state. The longhand, not the `background` shorthand: the
 - **The widget holds the state, because an inline style cannot say `:hover`.** `thumbState` is
   `active` for as long as a drag the thumb started is held, wherever the pointer is; xterm.js holds
   `xterm-active` the same way.
-- **A drag ends on a buttonless move as well as on `mouseup`**, and starts on the primary button only
-  (`startsThumbDrag`, `dragStillHeld`). Before, a release the page never received — a context menu
-  opened on press, a window switch mid-drag — left a visibly stuck active thumb. xterm.js ends its drag
-  on a move whose `buttons` no longer match. It does not undo #814's inert drag through a hidden pane:
-  that pointer still has its button down.
+- **A drag ends on the primary button's `mouseup`, and on a move or another button's `mouseup` that
+  finds the primary one no longer down.** It starts on the primary button only (`startsThumbDrag`,
+  `dragStillHeld`, `endsThumbDrag`). Before, a release the page never received — a context menu opened on
+  press, a window switch mid-drag — left a visibly stuck active thumb. xterm.js ends its drag on a move
+  whose `buttons` no longer match. Ending on such a move does not undo #814's inert drag through a hidden
+  pane: that pointer still has its button down.
 
 ## Code
 
@@ -195,7 +196,7 @@ colour gets it in every state. The longhand, not the `background` shorthand: the
 - `justerm-web/src/justerm-renderer.ts` — `Theme`, `JustermRendererOptions`, `setTheme`,
   `DEFAULT_CURSOR_CONTRAST`
 - `justerm-web/src/scrollbar.ts` — `thumbBackground`, `thumbState`, `SCROLLBAR_THUMB_ATTRIBUTE`,
-  `startsThumbDrag`, `dragStillHeld`
+  `startsThumbDrag`, `dragStillHeld`, `endsThumbDrag`
 - `justerm-wasm-decode/js/colors.js` — `resolveRgb`, the JS mirror of the encoding
 
 ## Reference behaviour
@@ -221,6 +222,8 @@ colour gets it in every state. The longhand, not the `background` shorthand: the
 
 - [the renderer's copies of core encodings are held by convention](../invariant/renderer-encodings-are-held-by-convention.md)
   — `resolve_slot` / `resolve_indexed_or_rgb` re-declare `encode_color`'s tag and `attrs.rs` the flag bits, with no dependency and no parity test
+- [a `mouseup` on `window` comes for every button](../invariant/a-window-mouseup-comes-for-every-button.md)
+  — the thumb stays `active` past another button's release while the primary one is down (#1129)
 
 ## Blast radius
 

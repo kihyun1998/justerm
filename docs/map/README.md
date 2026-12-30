@@ -155,6 +155,7 @@ places three days after it was written. The folder is the roster; the queries be
 [an IME composition is browser-owned state](invariant/composition-is-browser-owned-state.md) ·
 [a pointer coordinate is bounded by its producer](invariant/pointer-coordinates-are-bounded-by-their-producer.md) ·
 [an absent box measures as zero](invariant/an-absent-box-measures-as-zero.md) ·
+[a `mouseup` on `window` comes for every button](invariant/a-window-mouseup-comes-for-every-button.md) ·
 [a layer ends what it exclusively holds](invariant/a-layer-ends-what-it-exclusively-holds.md) ·
 [an awaited in-page promise needs an anchor](invariant/an-awaited-in-page-promise-needs-an-anchor.md) ·
 [workspace exclusion is gate invisibility](invariant/workspace-exclusion-is-gate-invisibility.md) ·

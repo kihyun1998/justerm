@@ -162,7 +162,7 @@ producer step; finite sensitivities are not validated (Known holes).
   `wheelGoesToApp`, `wheelScrollTarget`, `routeWheel`, `WheelAction`, `scrollsToBottomOnInput`
 - `justerm-web/src/scrollbar.ts` — `Scrollbar` (`update`, `dragTo`, `dispose`), `scrollbarMetrics`,
   `dragTrackRatio`, `dragToDisplayOffset`, `thumbState`, `thumbBackground`, `startsThumbDrag`,
-  `dragStillHeld`, `SCROLLBAR_ATTRIBUTE`
+  `dragStillHeld`, `endsThumbDrag`, `SCROLLBAR_ATTRIBUTE`
 - `justerm-web/src/terminal.ts` — `Terminal.track`, `Terminal.onWheel`, `Terminal.onUserInput`,
   `Terminal.userInputSink`, `Terminal.input`, `Terminal.setScrollOptions`,
   `Terminal.setScrollOnUserInput`, `TerminalOptions.scrollOnUserInput`
@@ -197,6 +197,8 @@ producer step; finite sensitivities are not validated (Known holes).
 - [pointer coordinates are bounded by their producer](../invariant/pointer-coordinates-are-bounded-by-their-producer.md)
   — `wheelScrollTarget` and `dragToDisplayOffset` guard their inputs because a clamp rescues an
   infinite request into a finite, wrong one.
+- [a `mouseup` on `window` comes for every button](../invariant/a-window-mouseup-comes-for-every-button.md) — the
+  scrollbar follows a thumb drag there, and `endsThumbDrag` decides which release ends it (#1129).
 
 ## Blast radius
 

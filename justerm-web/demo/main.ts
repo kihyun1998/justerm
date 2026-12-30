@@ -3462,6 +3462,7 @@ interface ThumbReading {
   color: string;
   /** How many elements under the pane carry `SCROLLBAR_THUMB_ATTRIBUTE`. */
   tagged: number;
+  scrollRequests: number;
 }
 
 /**
@@ -3471,6 +3472,7 @@ interface ThumbReading {
  */
 window.__thumbThemeProbe = (() => {
   const panes: Partial<Record<ThumbPane, { pane: HTMLElement; bar: Scrollbar }>> = {};
+  const scrollRequests: Record<ThumbPane, number> = { all: 0, restOnly: 0, unset: 0 };
   const vars: Record<ThumbPane, Record<string, string>> = {
     all: {
       "--justerm-scrollbar-thumb": "rgb(255, 0, 0)",
@@ -3491,7 +3493,8 @@ window.__thumbThemeProbe = (() => {
         pane.style.cssText = `position:fixed;top:40px;left:${80 + i * 60}px;width:14px;height:300px;z-index:1000;`;
         for (const [k, v] of Object.entries(vars[name])) pane.style.setProperty(k, v);
         document.body.appendChild(pane);
-        const bar = new Scrollbar(pane, { onScroll: () => {} });
+        scrollRequests[name] = 0;
+        const bar = new Scrollbar(pane, { onScroll: () => void scrollRequests[name]++ });
         bar.update({ displayOffset: 0, scrollbackLen: 60, rows: ROWS });
         panes[name] = { pane, bar };
         const r = thumbOf(name).getBoundingClientRect();
@@ -3505,6 +3508,7 @@ window.__thumbThemeProbe = (() => {
         out[name] = {
           color: getComputedStyle(thumbOf(name)).backgroundColor,
           tagged: panes[name]!.pane.querySelectorAll(`[${SCROLLBAR_THUMB_ATTRIBUTE}]`).length,
+          scrollRequests: scrollRequests[name],
         };
       }
       return out;

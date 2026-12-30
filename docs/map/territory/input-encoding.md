@@ -333,6 +333,8 @@ where a wrong byte is invisible until an application misbehaves.
   a commit as a raw `text` intent. True since #116 and recorded nowhere until the invariant, so #592
   (the caret) and #631 (the anchor) each derived it locally. What reaches other territories: a
   composition has no frame to key on
+- [a `mouseup` on `window` comes for every button](../invariant/a-window-mouseup-comes-for-every-button.md)
+  — `PointerRouter.up` asks which button a release is of before it ends a local press (#1129)
 
 ## Blast radius
 
