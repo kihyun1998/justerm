@@ -157,8 +157,8 @@ pub struct Options {
     /// the reader's lock — the session's, or in Raw mode the sink's — so it must not lock the
     /// session or call [`Pty::resume`] itself. It is never called after `on_exit`. In Raw mode it is
     /// called once for each [`RawSink::output`], with the same bytes. A read split around a new size
-    /// ([`on_resized`](Options::on_resized), or in Raw mode [`RawSink::resized`]) reaches it in the
-    /// same two parts. In Raw mode on Windows it does not see
+    /// ([`on_resized`](Options::on_resized), or in Raw mode [`RawSink::resized`]) reaches it in
+    /// parts, in Raw mode the sink's own two. In Raw mode on Windows it does not see
     /// the ConPTY's start-up cursor query, which the pty answers (see
     /// [`start_cursor`](Options::start_cursor)).
     pub on_output: Option<OnOutput>,
@@ -434,6 +434,12 @@ impl Frame {
         (adopted, changed)
     }
 
+    fn find_the_point(&self, bytes: &[u8]) -> Option<(usize, &'static [u8])> {
+        let mut deferred = lock(&self.deferred);
+        deferred.pending?;
+        deferred.point.find(bytes)
+    }
+
     fn take_deferred(&self, session: &mut Session) {
         let pending = lock(&self.deferred).pending.take();
         if let Some(((cols, rows), _)) = pending {
@@ -447,13 +453,16 @@ fn grid_size(session: &Session) -> (usize, usize) {
     (grid.cols(), grid.rows())
 }
 
+fn on_the_last_row(session: &Session) -> bool {
+    session.engine().cursor().row + 1 == session.engine().grid().rows()
+}
+
 /// An engine resize waiting for the console's repaint to begin: `docs/map/territory/pty.md`.
 struct DeferredResize {
     take: TakeSize,
     /// The size the engine is to take, and when it was asked for.
     pending: Option<((usize, usize), Instant)>,
-    /// How many bytes of [`REPAINT_START`] the last read ended on.
-    matched: usize,
+    point: PointSearch,
 }
 
 impl DeferredResize {
@@ -461,32 +470,59 @@ impl DeferredResize {
         DeferredResize {
             take,
             pending: None,
-            matched: 0,
+            point: PointSearch::repaint(),
         }
     }
 
     /// Wait for the next repaint to give the engine `size`, replacing any size still waiting. The
     /// wait counts from the first size that has not been applied.
-    fn defer(&mut self, size: (usize, usize)) {
+    fn defer(&mut self, size: (usize, usize), point: PointSearch) {
         let since = self.pending.map_or_else(Instant::now, |(_, since)| since);
         self.pending = Some((size, since));
-        self.matched = 0;
-    }
-
-    /// Where in `bytes` the next [`REPAINT_START`] begins, `0` when it began in an earlier read.
-    fn find_repaint(&mut self, bytes: &[u8]) -> Option<usize> {
-        for (i, &byte) in bytes.iter().enumerate() {
-            if completes(REPAINT_START, &mut self.matched, byte) {
-                return Some((i + 1).saturating_sub(REPAINT_START.len()));
-            }
-        }
-        None
+        self.point = point;
     }
 
     /// Whether a size has waited [`REPAINT_WAIT`] for a repaint that has not come.
     fn overdue(&self) -> bool {
         self.pending
             .is_some_and(|(_, since)| since.elapsed() >= REPAINT_WAIT)
+    }
+}
+
+struct PointSearch {
+    at_the_hide: bool,
+    hide_matched: usize,
+    home_matched: usize,
+}
+
+impl PointSearch {
+    fn repaint() -> Self {
+        PointSearch {
+            at_the_hide: false,
+            hide_matched: 0,
+            home_matched: 0,
+        }
+    }
+
+    fn hide_or_repaint() -> Self {
+        PointSearch {
+            at_the_hide: true,
+            ..PointSearch::repaint()
+        }
+    }
+
+    /// The first [`REPAINT_START`] or, for `hide_or_repaint`, [`CURSOR_HIDE`] to end in `bytes`, and
+    /// where in `bytes` it begins, `0` when it began in an earlier read.
+    fn find(&mut self, bytes: &[u8]) -> Option<(usize, &'static [u8])> {
+        for (i, &byte) in bytes.iter().enumerate() {
+            let hide = completes(CURSOR_HIDE, &mut self.hide_matched, byte) && self.at_the_hide;
+            let home = completes(REPAINT_START, &mut self.home_matched, byte);
+            if hide || home {
+                let point = if hide { CURSOR_HIDE } else { REPAINT_START };
+                return Some(((i + 1).saturating_sub(point.len()), point));
+            }
+        }
+        None
     }
 }
 
@@ -522,8 +558,7 @@ impl TakeSize {
 struct WaitingSizes {
     take: TakeSize,
     sizes: VecDeque<((usize, usize), Instant)>,
-    hide_matched: usize,
-    home_matched: usize,
+    point: PointSearch,
     closed: bool,
 }
 
@@ -532,8 +567,7 @@ impl WaitingSizes {
         WaitingSizes {
             take,
             sizes: VecDeque::new(),
-            hide_matched: 0,
-            home_matched: 0,
+            point: PointSearch::hide_or_repaint(),
             closed: false,
         }
     }
@@ -543,8 +577,7 @@ impl WaitingSizes {
             return;
         }
         if self.sizes.is_empty() {
-            self.hide_matched = 0;
-            self.home_matched = 0;
+            self.point = PointSearch::hide_or_repaint();
         }
         self.sizes.push_back((size, Instant::now()));
     }
@@ -553,15 +586,7 @@ impl WaitingSizes {
         if self.take == TakeSize::AtOnce || self.sizes.is_empty() {
             return None;
         }
-        for (i, &byte) in bytes.iter().enumerate() {
-            let hide = completes(CURSOR_HIDE, &mut self.hide_matched, byte);
-            let home = completes(REPAINT_START, &mut self.home_matched, byte);
-            if hide || home {
-                let point = if hide { CURSOR_HIDE } else { REPAINT_START };
-                return Some((i + 1).saturating_sub(point.len()));
-            }
-        }
-        None
+        self.point.find(bytes).map(|(at, _)| at)
     }
 
     fn take(&mut self, count: usize) -> Vec<(usize, usize)> {
@@ -948,11 +973,14 @@ impl Pty {
     /// later, when the sink's [`resized`](RawSink::resized) is called with it.
     ///
     /// **With the console built into Windows the engine can take the size later than this call
-    /// returns.** Unless the size removes rows or the cursor is above the last row, the
-    /// pseudo-terminal is resized first and the engine follows when the console's repaint begins, or within half a second if none comes,
-    /// so a read of the grid straight after this call can still show the old size
-    /// ([#1104](https://github.com/kihyun1998/justerm/issues/1104)).
-    /// [`Options::on_resized`] is called when the engine takes it. On macOS and Linux the
+    /// returns.** Unless the size removes rows, or the child has hidden the cursor and it is above the last
+    /// row, the pseudo-terminal is resized first and the engine follows when the console's repaint
+    /// begins, or within half a second if none comes, so a read of the grid straight after this call can
+    /// still show the old size ([#1104](https://github.com/kihyun1998/justerm/issues/1104),
+    /// [#1132](https://github.com/kihyun1998/justerm/issues/1132)). [`Options::on_resized`] is called when
+    /// the engine takes it. A consumer that resizes while the child prints asks for the next size only
+    /// once the engine has taken the last one: with sizes asked for faster than that the engine can lose
+    /// lines. On macOS and Linux the
     /// engine has taken the size when this call returns, and so it has with a newer ConPTY on Windows
     /// (see the [crate docs](crate)) once the console's first bytes have been read.
     pub fn resize(&self, cols: usize, rows: usize) -> (usize, usize) {
@@ -974,11 +1002,17 @@ impl Pty {
         );
         let (_, held_rows) = grid_size(&session);
         // Which resizes wait for the repaint: `docs/map/territory/pty.md`.
+        let on_the_last_row = on_the_last_row(&session);
         let waits = lock(&frame.deferred).take == TakeSize::AtRepaint
             && adopted.1 >= held_rows
-            && session.engine().cursor().row + 1 == held_rows;
+            && (on_the_last_row || session.engine().cursor().visible);
         if waits && lock(&self.master).is_some() {
-            lock(&frame.deferred).defer(adopted);
+            let point = if on_the_last_row {
+                PointSearch::repaint()
+            } else {
+                PointSearch::hide_or_repaint()
+            };
+            lock(&frame.deferred).defer(adopted, point);
             self.tell_child(adopted);
             return adopted;
         }
@@ -1331,23 +1365,18 @@ fn feed_session(
     if bytes.is_empty() {
         return true;
     }
-    let repaint = {
-        let mut deferred = lock(&frame.deferred);
-        if deferred.pending.is_some() {
-            deferred.find_repaint(bytes)
+    let mut rest = bytes;
+    while let Some((at, point)) = frame.find_the_point(rest) {
+        let (before, from_the_point) = rest.split_at(at);
+        observe_and_feed(&mut session, on_output, before);
+        rest = from_the_point;
+        if point == CURSOR_HIDE && on_the_last_row(&session) {
+            lock(&frame.deferred).point = PointSearch::repaint();
         } else {
-            None
-        }
-    };
-    match repaint {
-        Some(at) => {
-            let (before, rest) = bytes.split_at(at);
-            observe_and_feed(&mut session, on_output, before);
             frame.take_deferred(&mut session);
-            observe_and_feed(&mut session, on_output, rest);
         }
-        None => observe_and_feed(&mut session, on_output, bytes),
     }
+    observe_and_feed(&mut session, on_output, rest);
     let replies = session.edit(|engine| engine.drain_replies());
     // Handed over while the session is still locked, so replies reach the writer in the order they
     // were drained. The send never blocks: the channel is unbounded.
@@ -1675,34 +1704,48 @@ mod tests {
 
     #[test]
     fn a_repaint_start_is_found_where_it_begins() {
-        let mut d = DeferredResize::new(TakeSize::AtRepaint);
-        assert_eq!(d.find_repaint(b"\n\x1b[Hrest"), Some(1));
-        let mut d = DeferredResize::new(TakeSize::AtRepaint);
-        assert_eq!(d.find_repaint(b"\x1b[30;1H\n\x1b[H"), Some(8));
-        let mut d = DeferredResize::new(TakeSize::AtRepaint);
-        assert_eq!(d.find_repaint(b"plain \x1b[K\x1b[2J text"), None);
+        let mut search = PointSearch::repaint();
+        assert_eq!(search.find(b"\n\x1b[Hrest").map(|(at, _)| at), Some(1));
+        let mut search = PointSearch::repaint();
+        assert_eq!(
+            search.find(b"\x1b[30;1H\n\x1b[H").map(|(at, _)| at),
+            Some(8)
+        );
+        let mut search = PointSearch::repaint();
+        assert_eq!(
+            search.find(b"plain \x1b[K\x1b[2J text").map(|(at, _)| at),
+            None
+        );
     }
 
     #[test]
     fn a_repaint_start_split_across_reads_is_still_found() {
         for split in 1..3 {
             let bytes = b"\x1b[H";
-            let mut d = DeferredResize::new(TakeSize::AtRepaint);
-            assert_eq!(d.find_repaint(&bytes[..split]), None, "split {split}");
-            assert_eq!(d.find_repaint(&bytes[split..]), Some(0), "split {split}");
+            let mut search = PointSearch::repaint();
+            assert_eq!(
+                search.find(&bytes[..split]).map(|(at, _)| at),
+                None,
+                "split {split}"
+            );
+            assert_eq!(
+                search.find(&bytes[split..]).map(|(at, _)| at),
+                Some(0),
+                "split {split}"
+            );
         }
     }
 
     #[test]
     fn a_broken_repaint_start_is_not_found_across_reads() {
-        let mut d = DeferredResize::new(TakeSize::AtRepaint);
-        assert_eq!(d.find_repaint(b"\x1b["), None);
-        assert_eq!(d.find_repaint(b"K\x1b[H"), Some(1));
-        let mut d = DeferredResize::new(TakeSize::AtRepaint);
-        assert_eq!(d.find_repaint(b"\x1b"), None);
-        assert_eq!(d.find_repaint(b"[2H"), None);
-        let mut d = DeferredResize::new(TakeSize::AtRepaint);
-        assert_eq!(d.find_repaint(b"\x1b\x1b[H"), Some(1));
+        let mut search = PointSearch::repaint();
+        assert_eq!(search.find(b"\x1b[").map(|(at, _)| at), None);
+        assert_eq!(search.find(b"K\x1b[H").map(|(at, _)| at), Some(1));
+        let mut search = PointSearch::repaint();
+        assert_eq!(search.find(b"\x1b").map(|(at, _)| at), None);
+        assert_eq!(search.find(b"[2H").map(|(at, _)| at), None);
+        let mut search = PointSearch::repaint();
+        assert_eq!(search.find(b"\x1b\x1b[H").map(|(at, _)| at), Some(1));
     }
 
     fn waiting(take: TakeSize) -> WaitingSizes {
@@ -2114,11 +2157,16 @@ mod tests {
             lock(&self.heard).clone()
         }
 
-        fn hears(&self, wanted: &[Heard]) {
+        fn wait_until(&self, done: impl Fn(&[Heard]) -> bool) -> bool {
             let start = Instant::now();
-            while self.heard() != wanted && start.elapsed() < Duration::from_secs(5) {
+            while !done(&self.heard()) && start.elapsed() < Duration::from_secs(5) {
                 thread::sleep(Duration::from_millis(2));
             }
+            done(&self.heard())
+        }
+
+        fn hears(&self, wanted: &[Heard]) {
+            self.wait_until(|heard| heard == wanted);
             assert_eq!(self.heard(), wanted);
         }
     }
@@ -2470,6 +2518,125 @@ mod tests {
         chunks.send("old\x1b[").unwrap();
         chunks.send("Hnew").unwrap();
         listener.hears(&[output("old\x1b["), Heard::Size(100, 30), output("Hnew")]);
+    }
+
+    #[test]
+    fn a_frame_size_asked_for_above_the_last_row_waits_for_the_cursor_hide_or_the_repaint() {
+        for (cursor, point) in [
+            ("\x1b[5;1H", "\x1b[?25l\n\x1b[Hnew"),
+            ("\x1b[5;1H", "\x1b[Hnew"),
+            ("\x1b[H", "\x1b[?25l\r\nnew"),
+        ] {
+            let listener = Listener::default();
+            let (pty, chunks) = scripted_frame(&listener, TakeSize::AtRepaint);
+            chunks.send(cursor).unwrap();
+            listener.hears(&[output(cursor)]);
+            assert_eq!(pty.resize(100, 30), (100, 30));
+            chunks.send("old\n").unwrap();
+            chunks.send(point).unwrap();
+            listener.hears(&[
+                output(cursor),
+                output("old\n"),
+                Heard::Size(100, 30),
+                output(point),
+            ]);
+        }
+    }
+
+    #[test]
+    fn a_frame_size_whose_cursor_reaches_the_last_row_before_the_hide_waits_for_the_repaint() {
+        const ABOVE: &str = "\x1b[5;1H";
+        for (chunks_sent, before) in [
+            (
+                &["\x1b[24;1H", "\x1b[?25l\n\x1b[Hnew"][..],
+                &["\x1b[24;1H", "\x1b[?25l\n"][..],
+            ),
+            (
+                &["\x1b[24;1H\x1b[?25l\n\x1b[Hnew"],
+                &["\x1b[24;1H", "\x1b[?25l\n"],
+            ),
+            (
+                &["\x1b[24;1H\x1b[?2", "5l\n\x1b[Hnew"],
+                &["\x1b[24;1H\x1b[?2", "5l\n"],
+            ),
+            (&["\x1b[24;1H", "\x1b[Hnew"], &["\x1b[24;1H"]),
+        ] {
+            let listener = Listener::default();
+            let (pty, chunks) = scripted_frame(&listener, TakeSize::AtRepaint);
+            chunks.send(ABOVE).unwrap();
+            listener.hears(&[output(ABOVE)]);
+            pty.resize(100, 30);
+            for chunk in chunks_sent {
+                chunks.send(chunk).unwrap();
+            }
+            let mut wanted = vec![output(ABOVE)];
+            wanted.extend(before.iter().map(|text| output(text)));
+            wanted.extend([Heard::Size(100, 30), output("\x1b[Hnew")]);
+            listener.hears(&wanted);
+        }
+    }
+
+    #[test]
+    fn a_frame_size_asked_for_above_the_last_row_under_a_hidden_cursor_is_taken_at_once() {
+        const HIDDEN: &str = "\x1b[?25l\x1b[5;1H";
+        let listener = Listener::default();
+        let (pty, chunks) = scripted_frame(&listener, TakeSize::AtRepaint);
+        chunks.send(HIDDEN).unwrap();
+        listener.hears(&[output(HIDDEN)]);
+        pty.resize(100, 30);
+        assert_eq!(listener.heard(), [output(HIDDEN), Heard::Size(100, 30)]);
+    }
+
+    #[test]
+    fn a_frame_size_asked_for_on_the_last_row_does_not_stop_at_the_cursor_hide() {
+        let listener = Listener::default();
+        let (pty, chunks) = scripted_frame(&listener, TakeSize::AtRepaint);
+        pty.resize(100, 30);
+        chunks.send("old\x1b[?25l\n\x1b[Hnew").unwrap();
+        listener.hears(&[
+            output("old\x1b[?25l\n"),
+            Heard::Size(100, 30),
+            output("\x1b[Hnew"),
+        ]);
+    }
+
+    fn numbered(lines: std::ops::RangeInclusive<usize>, end: &str) -> String {
+        lines.map(|i| format!("L{i:02}{end}")).collect()
+    }
+
+    #[test]
+    fn output_for_the_old_height_after_a_second_grow_loses_no_line() {
+        let repaint = |lines, blank_rows: usize, cursor_row: usize| {
+            let rows = numbered(lines, "\x1b[K\r\n");
+            let blank = "\x1b[K\r\n".repeat(blank_rows - 1);
+            format!("\x1b[?25l\x1b[H{rows}{blank}\x1b[K\x1b[{cursor_row};1H\x1b[?25h")
+        };
+        let listener = Listener::default();
+        let mut engine = Engine::new(80, 24);
+        engine.set_grow_from_history(false);
+        let (target, options) = frame_into(&listener, TakeSize::AtRepaint, engine);
+        let (pty, chunks) = scripted_from_the_first_read(target, &listener, options);
+        let send = |text: String| {
+            chunks.send(text.clone().leak()).unwrap();
+            let arrived = listener.wait_until(
+                |heard| matches!(heard.last(), Some(Heard::Output(last)) if text.ends_with(last)),
+            );
+            assert!(arrived, "{text:?} is not in {:?}", listener.heard());
+        };
+        send(numbered(1..=40, "\r\n"));
+        pty.resize(80, 28);
+        send(repaint(18..=40, 5, 24));
+        let session = pty.session().unwrap();
+        let cursor_row = lock(&session).engine().cursor().row;
+        assert_eq!(cursor_row, 23, "the repaint left blank rows below");
+        pty.resize(80, 30);
+        send(numbered(41..=60, "\r\n"));
+        send(repaint(34..=60, 3, 28));
+        let session = lock(&session);
+        assert_eq!(grid_size(&session), (80, 30));
+        let text = session.engine().accessible_text();
+        let lines: Vec<&str> = text.lines().filter(|line| !line.is_empty()).collect();
+        assert_eq!(lines.join("\n") + "\n", numbered(1..=60, "\n"));
     }
 
     #[test]

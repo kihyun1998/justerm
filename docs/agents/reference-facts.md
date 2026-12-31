@@ -3845,6 +3845,9 @@ microsoft/terminal is not in the pinned corpus; these were read at tag `v1.21.32
 | A resize asked for through the pseudo-console is followed by `SuppressResizeRepaint`, which stops the `ESC[8;rows;cols t` echo; measured, it came on the first resize of a session and not on the 8 later ones of the one session measured | microsoft/terminal `0c98216` | `src/host/PtySignalInputThread.cpp:182-185`, `src/renderer/vt/state.cpp:299-304`, `:416` |
 | `portable-pty` passes `PSEUDOCONSOLE_RESIZE_QUIRK`, so the resize keeps the buffer's own invalidations rather than invalidating everything; measured, every shape repainted from `ESC[H` | microsoft/terminal `0c98216`, portable-pty 0.9.0 | `src/renderer/vt/state.cpp:306-313`; `src/win/psuedocon.rs:87-89` |
 | A frame moving to (0,0) emits cursor home | microsoft/terminal `0c98216` | `src/renderer/vt/XtermEngine.cpp:252-256` |
+| A move to where the cursor already is emits nothing, so a repaint from (0,0) has no cursor home (#1132, verified 2026-12-31) | microsoft/terminal `v1.21.3231.0` | `src/renderer/vt/XtermEngine.cpp:250` |
+| A frame that moves the cursor home opens with `ESC[?25l`, unless the cursor was already hidden. A `CUP` does the same only in the last branch: the one a frame after a resize takes (`_resized && _resizeQuirk`) sends a `CUP` without it (#1132, verified 2026-12-31) | microsoft/terminal `v1.21.3231.0` | `src/renderer/vt/XtermEngine.cpp:114-123`, `:252-260`, `:325` |
+| Measured: started from an inherited cursor on row 11 and not scrolled since, a resize repaints from `ESC[11;1H`, with `ESC[?25l` and no `ESC[H` before the rows (#1132, 2026-12-31) | conhost 10.0.26100.10248 | `Options::on_output` of a Frame mode pty |
 
 ## What a ConPTY asks at start, and which one repaints (#1124, verified 2026-12-28)
 

@@ -31,6 +31,11 @@ fn helper(mode: &str) {
         out.write_all(s.as_bytes()).unwrap();
         out.flush().unwrap();
     };
+    let say_forty_lines = || {
+        for i in 1..=40 {
+            say(&format!("L{i}\r\n"));
+        }
+    };
     match mode {
         // Print, give the terminal time to read it, exit with a chosen code.
         "print-exit-7" => {
@@ -150,11 +155,15 @@ fn helper(mode: &str) {
         // Print forty numbered lines, then print the line that comes back.
         #[cfg(windows)]
         "forty-lines-then-echo" => {
-            for i in 1..=40 {
-                say(&format!("L{i}\r\n"));
-            }
+            say_forty_lines();
             say(&format!("GOT:{}", visible(&read_line())));
             std::thread::sleep(Duration::from_millis(300));
+        }
+        #[cfg(windows)]
+        "forty-lines-then-clear" => {
+            say_forty_lines();
+            say("\x1b[2J\x1b[H");
+            std::thread::sleep(Duration::from_secs(60));
         }
         // The same with lines of about 100 cells, each wrapping at 80 columns.
         #[cfg(windows)]
@@ -167,9 +176,7 @@ fn helper(mode: &str) {
         }
         // Fill the screen, then behave as `size-on-line`.
         "full-then-size-on-line" => {
-            for i in 1..=40 {
-                say(&format!("L{i}\r\n"));
-            }
+            say_forty_lines();
             helper("size-on-line");
         }
         // Move the cursor far down the screen a moment after starting, then wait.
@@ -1577,6 +1584,13 @@ fn a_raw_sink_may_resize_from_inside_its_own_calls() {
 }
 
 #[cfg(windows)]
+fn engine_beside_a_conpty() -> Engine {
+    let mut engine = Engine::new(80, 24);
+    engine.set_grow_from_history(false);
+    engine
+}
+
+#[cfg(windows)]
 fn engine_for_the_numbered_lines(cols: usize, rows: usize) -> Engine {
     let mut engine = Engine::with_scrollback(cols, rows, 2 * NUMBERED_LINES);
     engine.set_grow_from_history(false);
@@ -1829,9 +1843,7 @@ fn text_after_a_conpty_resize(
     settle: Duration,
     (cols, rows): (usize, usize),
 ) -> String {
-    let mut engine = Engine::new(80, 24);
-    engine.set_grow_from_history(false);
-    let (pty, _rec, rx) = spawn_with(engine, mode, Options::default());
+    let (pty, _rec, rx) = spawn_with(engine_beside_a_conpty(), mode, Options::default());
     let session = pty.session().unwrap();
     let text = || session.lock().unwrap().engine().accessible_text();
     let printed = || {
@@ -1997,9 +2009,11 @@ fn a_resize_just_before_the_exit_still_reaches_the_engine() {
 /// Windows only: a resize before anything was painted puts no blank rows in the scrollback.
 #[cfg(windows)]
 fn a_resize_before_the_first_paint_leaves_the_scrollback_empty() {
-    let mut engine = Engine::new(80, 24);
-    engine.set_grow_from_history(false);
-    let (pty, _rec, rx) = spawn_with(engine, "late-cursor-move", Options::default());
+    let (pty, _rec, rx) = spawn_with(
+        engine_beside_a_conpty(),
+        "late-cursor-move",
+        Options::default(),
+    );
     pty.resize(120, 40);
     let session = pty.session().unwrap();
     assert!(eventually(Duration::from_secs(5), || {
@@ -2017,6 +2031,49 @@ fn a_resize_before_the_first_paint_leaves_the_scrollback_empty() {
     pty.terminate();
     rx.recv_timeout(Duration::from_secs(20))
         .expect("terminated");
+}
+
+#[cfg(windows)]
+fn a_grow_with_the_cursor_above_the_last_row_puts_no_blank_row_in_the_history() {
+    let cleared = |engine: &Engine| {
+        engine.scrollback_len() > 0 && (engine.cursor().row, engine.cursor().col) == (0, 0)
+    };
+    let printed = |engine: &Engine| engine.accessible_text().contains(MARKER);
+    for (mode, held) in [
+        ("print-then-sleep", ""),
+        ("forty-lines-then-clear", ""),
+        ("print-then-sleep", "held\r\nheld\r\nheld\r\n"),
+    ] {
+        let mut engine = engine_beside_a_conpty();
+        engine.feed(held.as_bytes());
+        let (pty, _rec, rx) = spawn_with(engine, mode, Options::default());
+        let session = pty.session().unwrap();
+        assert!(
+            eventually(Duration::from_secs(10), || {
+                let session = session.lock().unwrap();
+                if mode == "forty-lines-then-clear" {
+                    cleared(session.engine())
+                } else {
+                    printed(session.engine())
+                }
+            }),
+            "{mode} after {held:?}: {:?}",
+            screen(&pty)
+        );
+        std::thread::sleep(Duration::from_millis(200));
+        let history = session.lock().unwrap().engine().scrollback_len();
+        pty.resize(120, 40);
+        assert!(eventually(Duration::from_secs(5), || grid_size(&pty) == (120, 40)));
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(
+            session.lock().unwrap().engine().scrollback_len(),
+            history,
+            "{mode} after {held:?}"
+        );
+        pty.terminate();
+        rx.recv_timeout(Duration::from_secs(20))
+            .expect("terminated");
+    }
 }
 
 /// Windows only: resizes that keep coming do not hold the engine past the repaint bound.
@@ -2549,6 +2606,10 @@ fn main() {
         (
             "a_resize_before_the_first_paint_leaves_the_scrollback_empty",
             a_resize_before_the_first_paint_leaves_the_scrollback_empty as fn(),
+        ),
+        (
+            "a_grow_with_the_cursor_above_the_last_row_puts_no_blank_row_in_the_history",
+            a_grow_with_the_cursor_above_the_last_row_puts_no_blank_row_in_the_history as fn(),
         ),
         (
             "repeated_resizes_do_not_extend_the_wait_for_a_repaint",

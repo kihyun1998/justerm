@@ -36,8 +36,9 @@ OS call in the family lives here.
   is still signalled), its #1104 amendment S4 (a Windows resize can wait for the repaint), its
   #1122 amendment S5–S7 (a Raw mode sink is told when to take a size), and its #1123 amendment S8–S9
   (a Frame mode consumer hears the sizes the engine takes), its #1124 amendment S10–S12 (with a
-  newer ConPTY a size is taken at once), and its #1131 amendment S13–S15 (on Windows a consumer can end
-  the child with what it started).
+  newer ConPTY a size is taken at once), its #1131 amendment S13–S15 (on Windows a consumer can end
+  the child with what it started), and its #1132 amendment S16 (a Windows resize above the last row
+  waits too).
 - [ADR-0030 — which directory owns what](../../adr/0030-which-directory-owns-what.md) — the
   `justerm-pty/` row and its 2026-10-12 re-open note.
 - `docs/architecture.md` §Cadence — the timer paces frames only; replies and exit detection are off it.
@@ -86,7 +87,8 @@ that took them.
     100 KB, `on_output` and `on_resized` recorded and replayed into a fresh engine. Eight shapes, 20
     runs each: 120x32, 100x32, 140x32, 120x48, 100x40, 140x40, 140x48, and four growing or widening
     sizes in turn (120x44, 110x46, 130x48, 120x52). No replay of 160 lacked or doubled a line, and each
-    ended in the live engine's state. With the size recorded where `Pty::resize` returns, the replay
+    ended in the live engine's state. Twenty runs were too few for the four sizes: that code lost lines
+    there in 8 of 300 runs (#1132, **Size**, below). With the size recorded where `Pty::resize` returns, the replay
     lacked 8 lines in 5 of 5 runs of 120x48 and of 140x48 (one more run of 120x48 lacked 1), and 12 in
     5 of 5 of the four sizes; 100x40 and 140x40 lacked none. `a_recording_of_a_resize_during_output_lacks_no_line` runs the last five
     shapes three times each.
@@ -161,11 +163,12 @@ that took them.
   saturates both axes at `u16::MAX`. On Windows that is still too wide past 32767: `portable-pty`
   0.9.0 casts each axis `as i16` for the ConPTY (`win/conpty.rs`, read at #1094), the resize fails,
   and the error is dropped, so the child keeps its old size. No UI produces such a width.
-- **With the built-in console a resize with the cursor on the last row and no rows removed waits for its repaint** (#1104, maintainer 2026-11-09;
-  [ADR-0034](../../adr/0034-the-family-owns-the-pty-loop-and-the-session-lives-in-core.md) amendment
-  S4). There `Pty::resize` tells the pseudo-terminal first and stores the adopted size in
-  `DeferredResize`; `feed_session` finds the next `REPAINT_START` (`ESC[H`), even split across reads,
-  feeds what is before it, resizes the engine, then feeds the repaint. Conhost sends the scroll it had
+- **With the built-in console a resize that removes no rows waits for its repaint** (#1104 and #1132;
+  [ADR-0034](../../adr/0034-the-family-owns-the-pty-loop-and-the-session-lives-in-core.md) amendments
+  S4 and S16), unless the child has hidden the cursor and it is above the last row. There `Pty::resize` tells the pseudo-terminal first and stores the adopted size in
+  `DeferredResize`; `feed_session` finds the point the size is taken at, even split across reads, feeds
+  what is before it, resizes the engine, then feeds the rest. On the last row that point is the next
+  `REPAINT_START` (`ESC[H`). Conhost sends the scroll it had
   not painted **after** the resize and just before that repaint, as a bare `LF`
   (`ESC[?25l ESC[8;24;120t LF ESC[H`), so an engine already at the new size took it mid-screen, did
   not scroll, and let the repaint overwrite that row. Measured on conhost 10.0.26100.9949 over 120
@@ -176,9 +179,48 @@ that took them.
   - **Removing rows is engine-first.** Conhost moves to the new last row (`ESC[20;1H`) before that
     `LF`, which is mid-screen on an engine still at 24 rows; waiting lost a row in 48 of 64 sessions
     (80x20 and 60x20) and engine-first in 0.
-  - **A cursor above the last row is engine-first**: there is no scroll to wait for, and a resize
-    before the first paint would let conhost draw the new height into a shorter engine, sending blank
-    rows to history (16 rows in 11 of 12 sessions at 80x24 → 120x40; 0 of 12 engine-first).
+  - **Above the last row the point is the first `ESC[?25l` or `ESC[H`** (#1132, S16). After a grow
+    conhost repaints with blank rows under the cursor, so for a moment the cursor is above the last row
+    while output goes on. Until #1132 a size asked for then was engine-first, and conhost went on
+    printing at its old height: in the losing runs read, 273 line feeds came between the point where the
+    engine took the size and the next `ESC[H`. An engine already taller scrolled fewer times for
+    them, and the repaint overwrote the rows it had kept.
+    - Measured 2026-12-31 (build 26300, conhost 10.0.26100.10248, debug build), the four sizes of the
+      recording test, each asked for once the last was taken, all of them during output, 300 runs each
+      way. Before: 15 runs asked above the last row and 8 of them lost 2 to 10 lines; no other run did.
+      After: 6 runs asked there and no run lost or doubled a line; nor did any of 300 more without the
+      check on the last row below, 33 of which asked there. The size was taken in 11 ms before and 14 ms
+      after (medians), 51 and 65 ms at most. With the reader held 8 ms after a frame that left the cursor
+      above the last row, so that more requests met it, 5 of 5 such runs during output lost 2 to 16 lines
+      before and none of 6 after.
+    - **At an `ESC[?25l` with the cursor on the last row the wait goes on for `ESC[H`.** Output can reach
+      the last row between the request and the repaint, and the `LF` conhost still owes then comes after
+      the hide (`ESC[?25l LF ESC[H`). An engine that took the size at the hide drew the rest of a wrapped
+      line over it: 20 cells too many, no whole line lost or doubled, so a count of lines misses it.
+      Measured with the reader held the same way, 4000 lines of 162 cells, 120x44 then 140x44, 140x48 or
+      110x44: 4 of 4 runs with such a hide had those cells when the size was taken there, none of 3 with
+      the check.
+    - Four losing recordings were replayed with each size moved to the next `ESC[?25l` or `ESC[H`. Two
+      then lost nothing. The other two, where that put several sizes at one point, lost 1 and 5 lines
+      instead of 9 (Known holes, below: sizes asked for with no gap).
+    - **`ESC[H` alone is not enough there.** Conhost writes it only to move to the top left from
+      elsewhere. A cursor already there gets none, and neither does a pty started on an engine that
+      holds lines, whose repaint opens at the row it started from (`ESC[11;1H`). Waiting for `ESC[H`
+      then put 8 blank rows in the history on a grow from 40 to 48 rows, the second case after the
+      500 ms bound. The rows come after the `ESC[?25l` in both.
+    - **Waiting only when `scrollback_len() > 0`** also stopped the loss, and was not taken: with a
+      cleared screen and the cursor at its top left it put those 8 rows in the history.
+    - With the point as it is, a grow added no blank row in 3 of 3 runs of each: before the first paint,
+      a screen of five lines, one cleared with its scrollback and one cleared without, the alternate
+      screen with the cursor at its top and in its middle (the main screen came back whole), and an
+      engine that held ten lines.
+    - **A hidden cursor above the last row is engine-first.** Conhost sends no `ESC[?25l` then, so on an
+      engine that held lines there is nothing to wait for: 8 blank rows after 500 ms in 2 of 2 runs. It
+      costs little: with the cursor hidden conhost leaves it where its painting ended, on the last row,
+      and none of 50 runs of the four sizes during output asked above it.
+    - `output_for_the_old_height_after_a_second_grow_loses_no_line` plays the bytes that lost lines, and
+      `a_grow_with_the_cursor_above_the_last_row_puts_no_blank_row_in_the_history` runs the quiet cases
+      on a real console.
   - **`ESC[8;rows;cols t` is not the point to act on**: it precedes that `LF`, and conhost suppresses
     it for a resize the terminal asked for (`PtySignalInputThread`, `VtEngine::UpdateViewport`,
     microsoft/terminal `0c98216`).
@@ -187,10 +229,11 @@ that took them.
     bytes for the first. `Pump::hand_over_due_resize` applies it, and the exit path applies what is
     still waiting. Another `Pty::resize` replaces the size; `Pty::resize_screen` drops it;
     `Pty::resize_child` tells it.
-  - **The rule rests on conhost's repaint opening with `ESC[H`**, measured on the system conhost. A
+  - **On the last row the rule rests on conhost's repaint opening with `ESC[H`**, measured on the system conhost. A
     console with no repaint that is not recognised (**Which console**, above) waits the 500 ms bound.
   - An `ESC[H` of an ordinary frame while a size waits applies the size early, which is the old
-    engine-first order and no worse than before.
+    engine-first order and no worse than before; so does its `ESC[?25l` with the cursor above the last row. What it
+    costs when the frame is a cleared screen: Known holes, below.
 - **A drag can reflow the screen without telling the child** (#1094). `resize_screen` resizes the
   Session only; `resize_child` takes no size and, under the Session lock, tells the pseudo-terminal
   the size the engine holds, so the child still hears only an adopted size. Between the two the
@@ -472,7 +515,7 @@ that took them.
   `Pty::resize_child`, `Pty::tell_child`, `Pty::screen_moved`, `Pty::terminate`, `Pty::terminate_tree`,
   `Pty::end_child`, `Options::windows_job`, `ChildState::kill`, `ChildState::kill_tree`, `Target`, `Raw`,
   `Target::waits_for_a_repaint`, `Target::take_sizes_at_once`, `Frame`, `Frame::resize`, `Frame::take_deferred`, `grid_size`, `DeferredResize`,
-  `DeferredResize::find_repaint`, `REPAINT_START`,
+  `Frame::find_the_point`, `on_the_last_row`, `PointSearch`, `PointSearch::repaint`, `PointSearch::hide_or_repaint`, `REPAINT_START`,
   `REPAINT_WAIT`, `CURSOR_HIDE`, `completes`, `Pump::hand_over_due_resize`, `RawSink::resized`,
   `TakeSize`, `WaitingSizes`, `WaitingSizes::find_point`, `Raw::release`, `Raw::hand_over_due_sizes`,
   `Raw::end`, `hand_over_output`, `RawState`, `ChildState`, `Input`, `Master`, `start`, `start_with`, `pty_size`, `write_back`,
@@ -562,10 +605,33 @@ crate is where it is discharged.
 
   One resize that removes rows lost none in 60 runs. The cause was not traced; S4's engine-first case
   for removed rows is where the two modes differ.
-- **The cursor hide was not measured for Frame mode on wrapped lines** (#1122), the shape of the hole
-  above: widening and removing rows at once. The Raw mode measurements suggest Frame mode could take
-  its size at the same point and drop its two engine-first cases, but every line in them fitted its
-  row, and none ran Frame mode. The maintainer left S4's rule as it is.
+- **Frame mode loses lines when sizes are asked for with no gap during output** (#1132, build 26300,
+  2026-12-31, the four sizes of the recording test asked for at once): 2 to 8 lines in 23 of 24 runs
+  before S16 and in 21 of 24 with it (without its check on the last row at the hide), taken in turn. With 5 ms between them 3 and 1 of 15 runs did, with 20 ms
+  none of 15 either way. The engine takes the last size at the first repaint, which can be the one for
+  an earlier size, so it is ahead of the console again.
+- **A screen cleared while a size waits can lose lines** (#1132). The clear's own `ESC[H` applies the
+  size before conhost has it. A child that printed 3000 lines, cleared, and printed 6000 more, grown by
+  8 rows just before the clear, lost 8 more lines than the clear takes in 8 of 8 runs of one batch and 1
+  of 12 of a later one, all asked for on the last row. With S16 none of 12 did, but they were taken in
+  turn with the later batch, so that shows nothing; S16 does not change the last row.
+- **On an engine that already holds a full screen, a grow before the new child has filled it puts blank
+  rows in the history** (#1132): from 40 to 48 rows, 8 rows and the full 500 ms in 8 of 8 runs, S16 or not. The
+  cursor is on the last row, where S4 waits for an `ESC[H` this repaint does not have. S16's point would
+  end it; S16 does not cover the last row.
+- **`a_recording_of_the_output_and_the_sizes_replays_to_the_engines_own_state` failed once, unexplained**
+  (#1132, 2026-12-30, message not kept). It passed in 40 of 40 runs of the code before S16. It is not
+  what S16 fixed: in the 3 runs traced, none of its four resizes met the changed condition.
+- **A wrapped line can lose cells at a resize asked for on the last row** (#1132, build 26300,
+  2026-12-31), before S16 and with it. While 4000 lines of 162 cells printed, 120x44 then 110x44 left one
+  line 42 or 52 cells short in 25 of 70 runs; widening to 140 columns left one a cell short in 3 of 168.
+  No line was missing or doubled, so the counts of lines above do not show it. The cause was not traced.
+- **The cursor hide was not measured for a resize that removes rows** (#1122), the shape of the hole
+  above: widening and removing rows at once. Raw mode takes its size there; Frame mode does so only above
+  the last row (S16).
+- **Raw mode takes a size at an `ESC[?25l` with the cursor on the last row too**, where Frame mode's
+  engine repeated cells of a wrapped line (**Size**, above). Whether a Raw mode terminal does was not
+  measured: the lines in Raw mode's measurements fitted their rows.
 - **Raw mode still loses lines when sizes pile up** (#1122). With reading stopped 250 or 700 ms every
   400 KB, 921 resizes lost 157 lines and doubled 28, against 956 and 31 with the size taken at the
   request (headless xterm). Four requests with no gap between them, reading never stopped, lost 7

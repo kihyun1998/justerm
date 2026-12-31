@@ -327,9 +327,9 @@ rows rather than within one.
 - **Nothing in the family turns `grow_from_history` off yet** (#1100 left the wiring out, maintainer
   2026-11-09), so a ConPTY consumer still loses lines on a grow until `justerm-pty` or the consumer
   does.
-- **A resize during the built-in console's output loses no row through `Pty::resize`, with one shape left** (#1104):
-  it holds the engine resize for the console's repaint where that matters, and a resize that widens
-  and removes rows at once is the exception ([PTY loop](pty.md)). An `Engine::resize` called directly,
+- **A resize during the built-in console's output can still lose rows through `Pty::resize`** (#1104):
+  it holds the engine resize for the console's repaint where that matters, and the shapes left are the
+  [PTY loop](pty.md)'s known holes. An `Engine::resize` called directly,
   or `Pty::resize_screen`, is still ahead of the console. A real SSH session was not measured.
 - **Conhost sometimes does not repaint the piece at the screen top** (#1100, 1 of 2 runs of
   `cargo test --workspace`; 0 of 19 runs of the pty suite alone): with the setting off, it drew from

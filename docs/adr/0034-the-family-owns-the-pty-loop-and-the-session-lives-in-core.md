@@ -279,6 +279,8 @@ and 5.1 can leave a row behind for.
 
 ## Amended 2026-11-09, #1104: on Windows a resize can wait for the console's repaint
 
+*Narrowed by S16 (#1132): a cursor above the last row no longer means engine-first.*
+
 **S4 — On Windows, with the cursor on the last row and no rows removed, `Pty::resize` tells the
 pseudo-terminal first, and the engine takes the size when the console's repaint begins.** Elsewhere
 the resize contract, *engine first, then the PTY at the adopted size*, stands. **A judgement made by the maintainer**, shown the
@@ -320,7 +322,8 @@ point (#1122 triage, 8 runs, 161 resizes). The waiting sizes are behind a lock o
 may still call `Pty::resize` from inside its own calls.
 
 What this does not decide: Frame mode keeps S4's rule by the maintainer's word. The cursor hide was not
-measured on the engine for it, nor on wrapped lines.
+measured on the engine for it, nor on wrapped lines. *Narrowed by S16 (#1132): above the last row Frame
+mode uses the cursor hide.*
 
 ## Amended 2026-12-24, #1123: a Frame mode consumer hears the sizes the engine takes
 
@@ -432,3 +435,28 @@ derivation): a terminal that opens is worth more than one that fails over how it
 
 What this does not decide: a process the child starts before it is in the job. Closing that gap needs
 `portable-pty` to create the child suspended or in the job.
+
+## Amended 2026-12-31, #1132: a Windows resize above the last row waits too
+
+**S16 — With the built-in console, `Pty::resize` also waits when the cursor is above the last row, unless
+the size removes rows or the child has hidden the cursor. The engine then takes the size at the first
+`ESC[?25l` or `ESC[H`, but passes an `ESC[?25l` that finds the cursor on the last row and waits for
+`ESC[H`, as S4 does.** This narrows S4's second engine-first condition. **That it is narrowed is a
+judgement made by the maintainer** at #1132's confirm stop, who accepted its cost: a resize of a screen
+that is not full may reach the engine late, by up to `REPAINT_WAIT` where no repaint comes. Decided on
+#1132's measurement: every run that lost lines had asked for a size while the cursor was above the last
+row (8 of 8), and none of the 285 runs without such a request lost one. S4 had taken that place to have no
+output to wait for, but after a grow the console leaves blank rows under the cursor while output goes on.
+
+The exact condition and the point are derivations. The point is S6's, because the console sends no
+`ESC[H` when its cursor is already at the top left, nor when it started from an engine that held lines;
+waiting for `ESC[H` there put blank rows in the history, which S4's condition was for. A hidden cursor
+stays engine-first because the console then sends no `ESC[?25l` either. A hide on the last row is passed
+because the scroll the console still owes comes after it; taking the size there repeated 20 cells of a
+wrapped line in 4 of 4 runs. Over 300 runs each way of the shape #1132 was opened on, 8 lost lines before
+and none after. An `on_output` chunk split at a passed hide arrives in three parts, not S8's two. What was
+measured, and the condition on the scrollback that was not taken, are in
+[the PTY note](../map/territory/pty.md).
+
+What this does not decide: the last row, where S4's point stands; resizes that remove rows; and sizes
+asked for faster than the engine takes them, which still lose lines.
